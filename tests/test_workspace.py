@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from harness import server, setup_hermes
+from harness.controller.live_worktree import GATE_PATH
 from test_omo_chat import FAKE
 from harness.workspace import authorize, binding, select_workspace, session_binding
 
@@ -158,6 +159,7 @@ class WorkspaceTests(unittest.TestCase):
         self.git(self.tree, "switch", "-qc", "another")
         self.assertEqual(server.call(self.control,"omo_sessions",{},selected=binding(self.tree))["total"],0)
 
+    @unittest.skipUnless(shutil.which("go", path=GATE_PATH), "go is not on the controller's trusted gate path")
     def test_real_go_checks_on_existing_checkout(self):
         (self.tree / "go.mod").write_text("module fixture.invalid/local\n\ngo 1.22\n")
         (self.tree / "sum.go").write_text("package local\nfunc Sum(a,b int) int { return a+b }\n")

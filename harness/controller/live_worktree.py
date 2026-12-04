@@ -10,11 +10,13 @@ from harness.controller import loop
 from harness.workspace import binding
 
 
-def gates(root):
-    search = os.defpath + ":/opt/homebrew/bin:/usr/local/bin:/usr/local/share/dotnet"
+# Gate tools come only from these trusted locations, never from the caller's PATH.
+GATE_PATH = os.defpath + ":/opt/homebrew/bin:/usr/local/bin:/usr/local/share/dotnet"
 
+
+def gates(root):
     def gate(name, executable, *args):
-        binary = shutil.which(executable, path=search)
+        binary = shutil.which(executable, path=GATE_PATH)
         if not binary:
             raise ValueError("missing_" + executable)
         return loop.Gate(name, (binary, *args))
