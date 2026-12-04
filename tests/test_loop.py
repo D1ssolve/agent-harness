@@ -1,0 +1,228 @@
+import json
+import multiprocessing
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+from harness.controller.loop import Gate, Policy, Route, cancel, run, status
+
+
+def python(source):
+    return (sys.executable, "-I", "-c", source)
+
+
+WRITE = python("from pathlib import Path; Path('value').write_text('42')")
+CHECK = python("from pathlib import Path; assert Path('value').read_text() == '42'")
+
+
+class LoopTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.repo = self.root / "source"
+        self.folder = self.root / "job"
+        self.git("init", "-q", str(self.repo), cwd=self.root)
+        (self.repo / "value").write_text("0")
+        self.git("add", "value")
+        self.git("-c", "user.name=fixture", "-c", "user.email=fixture@localhost",
+                 "-c", "core.hooksPath=/dev/null", "commit", "-qm", "baseline")
+        self.policy = Policy((Route("local", WRITE),), (Gate("acceptance", CHECK),),
+                             Gate("review", CHECK), ("value",), max_attempts=2,
+                             step_seconds=3, total_seconds=30)
+
+    def git(self, *args, cwd=None):
+        return subprocess.check_output(["git", *args], cwd=cwd or self.repo).strip()
+
+    def run_job(self, **changes):
+        return run(self.repo, self.folder, replace(self.policy, **changes))
+
+    def start_in_background(self, policy):
+        proc = multiprocessing.get_context("spawn").Process(target=run,
+                      args=(self.repo, self.folder, policy))
+        proc.start()
+        self.addCleanup(lambda: proc.kill() if proc.is_alive() else None)
+        for _ in range(500):
+            if (self.folder / "state.json").exists() and any(
+                    e["stage"] == "executor" for e in status(self.folder)["events"]):
+                return proc
+            time.sleep(.02)
+        self.fail("executor did not start")
+
+    def test_accepts_verified_candidate_and_resumes_idempotently(self):
+        s = self.run_job()
+        self.assertEqual(s["status"], "accepted")
+        self.assertEqual(self.git("show", s["commit"] + ":value", cwd=s["worktree"]), b"42")
+        self.assertEqual((self.repo / "value").read_text(), "0")
+        self.assertEqual(self.run_job(), s)
+        self.assertTrue(any(e["stage"] == "review_result" and e["result"] == "pass"
+                            for e in s["events"]))
+
+    def test_bad_gate_and_review_each_roll_back(self):
+        for role in ("gates", "reviewer"):
+            with self.subTest(role=role):
+                self.folder = self.root / role
+                fail = Gate("rejection", python("exit(9)"))
+                s = self.run_job(max_attempts=1, **{role: (fail,) if role == "gates" else fail})
+                self.assertEqual(s["status"], "exhausted")
+                self.assertIn("rejection/exit_9", s["reason"])
+                self.assertFalse((self.folder / "attempt-1").exists())
+
+    def test_scope_violation_escalates_from_clean_base(self):
+        bad = Route("small", python("from pathlib import Path; Path('tests').touch()"))
+        s = self.run_job(routes=(bad, self.policy.routes[0]))
+        self.assertEqual((s["attempt"], s["escalations"], s["status"]), (2, 1, "accepted"))
+        self.assertFalse((Path(s["worktree"]) / "tests").exists())
+        self.assertIn("scope_violation", [e.get("reason") for e in s["events"]])
+
+    def test_each_gate_reads_a_clean_commit(self):
+        mutate = Gate("mutate", python("from pathlib import Path; Path('value').unlink()"))
+        s = self.run_job(gates=(mutate, self.policy.gates[0]))
+        self.assertEqual(s["status"], "accepted")
+
+    def test_hanging_worker_timeout_and_total_budget(self):
+        hung = (Route("slow", python("import time; time.sleep(60)")),)
+        s = self.run_job(routes=hung, step_seconds=.15, max_attempts=1)
+        self.assertEqual(s["reason"], "attempt_budget/timeout")
+        self.folder = self.root / "deadline"
+        s = self.run_job(routes=hung, total_seconds=.8)
+        self.assertEqual(s["reason"], "time_budget")
+
+    def test_interrupted_controller_recovers_without_reusing_attempt(self):
+        hung = Route("slow", python("import time; time.sleep(60)"))
+        p = replace(self.policy, routes=(hung, self.policy.routes[0]), step_seconds=1.2)
+        proc = self.start_in_background(p)
+        for _ in range(200):
+            # Allow the supervisor to become owner before interrupting its parent.
+            if (self.folder / "attempt-1").is_dir():
+                time.sleep(.15)
+                break
+            time.sleep(.02)
+        proc.kill()
+        proc.join(5)
+        for _ in range(120):
+            try:
+                s = run(self.repo, self.folder, p)
+                break
+            except BlockingIOError:
+                time.sleep(.05)
+        else:
+            self.fail("orphan retained lock after its deadline")
+        self.assertEqual((s["status"], s["attempt"]), ("accepted", 2))
+        self.assertTrue(any(e["stage"] == "recovered" for e in s["events"]))
+        self.assertFalse(any((self.folder / "scratch").iterdir()))
+
+    def test_cancel_and_concurrent_resume(self):
+        p = replace(self.policy, routes=(Route("slow", python("import time; time.sleep(60)")),))
+        proc = self.start_in_background(p)
+        with self.assertRaises(BlockingIOError):
+            run(self.repo, self.folder, p)
+        cancel(self.folder)
+        proc.join(5)
+        self.assertEqual(proc.exitcode, 0)
+        self.assertEqual(status(self.folder)["status"], "cancelled")
+        self.assertFalse((self.folder / "attempt-1").exists())
+
+    def test_worker_artifacts_and_home_are_excluded(self):
+        (self.repo / ".gitignore").write_text("scratch\n")
+        self.git("add", ".gitignore")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "ignore scratch")
+        worker = python("from pathlib import Path; Path('value').write_text('42');"
+                        "Path('scratch').touch(); (Path.home()/'marker').touch()")
+        clean = Gate("clean", python("from pathlib import Path; assert not Path('scratch').exists();"
+                                    "assert not (Path.home()/'marker').exists()"))
+        s = self.run_job(routes=(Route("worker", worker),), gates=(clean,))
+        self.assertEqual(s["status"], "accepted")
+        self.assertFalse((Path(s["worktree"]) / "scratch").exists())
+
+    def test_metering_requires_complete_coverage(self):
+        usage = {"tokens": {"input": 2, "output": 3, "total": 5}, "cost": .25}
+        report = f"import os; from pathlib import Path; Path(os.environ['HARNESS_METRICS_FILE']).write_text({json.dumps(usage)!r})"
+        worker = Route("writer", python(report + "; Path('value').write_text('42')"))
+        s = self.run_job(routes=(worker,), reviewer=Gate("metered", python(report)))
+        self.assertEqual(s["usage"], {"input": 4, "output": 6, "total": 10})
+        self.assertEqual(s["cost"], .5)
+        self.folder = self.root / "partial"
+        s = self.run_job(routes=(worker,))
+        self.assertIsNone(s["usage"])
+        self.assertIsNone(s["cost"])
+        self.assertEqual(s["metering"]["cost_reports"], 1)
+        self.assertEqual(s["metering"]["observed_cost"], .25)
+
+    def test_invalid_metrics_are_unknown(self):
+        for name, snippet in (
+            ("link", "p.symlink_to('/dev/null')"),
+            ("nan", """p.write_text('{"tokens":{"input":true,"total":-2},"cost":NaN}')"""),
+            ("type", "p.write_text('[]')"),
+        ):
+            with self.subTest(name=name):
+                self.folder = self.root / name
+                reviewer = Gate(name, python("import os; from pathlib import Path;"
+                    "p=Path(os.environ['HARNESS_METRICS_FILE']);" + snippet))
+                s = self.run_job(reviewer=reviewer)
+                self.assertEqual(s["status"], "accepted")
+                self.assertEqual(s["metering"]["observed_tokens"], {})
+                self.assertIsNone(s["metering"]["observed_cost"])
+
+    @unittest.skipUnless(shutil.which("go"), "Go SDK required for language integration")
+    def test_go_build_unit_and_integration(self):
+        go = shutil.which("go")
+        (self.repo / "go.mod").write_text("module example.invalid/calc\n\ngo 1.22\n")
+        (self.repo / "calc.go").write_text("package calc\nfunc Add(a,b int) int { return a-b }\n")
+        (self.repo / "calc_test.go").write_text(
+            'package calc\nimport "testing"\n'
+            'func TestAdd(t *testing.T){ if Add(1,2)!=3 {t.Fatal("sum")} }\n'
+            'func TestComposition(t *testing.T){ if Add(Add(1,2),3)!=6 {t.Fatal("composition")} }\n')
+        cli = self.repo / "cmd" / "sum"
+        cli.mkdir(parents=True)
+        (cli / "main.go").write_text('package main\nimport ("fmt"; "example.invalid/calc")\n'
+                                     'func main(){fmt.Println(calc.Add(40, 2))}\n')
+        self.git("add", "go.mod", "calc.go", "calc_test.go", "cmd/sum/main.go")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "go fixture")
+        worker = python("from pathlib import Path; p=Path('calc.go'); "
+                        "p.write_text(p.read_text().replace('a-b','a+b'))")
+        integration = python(f"import subprocess; assert subprocess.check_output([{go!r}, 'run', './cmd/sum']) == b'42\\n'")
+        gates = (Gate("build", (go, "build", "./...")), Gate("tests", (go, "test", "./...")),
+                 Gate("cli_integration", integration))
+        review = Gate("review", python("from pathlib import Path; "
+                                      "assert 'return a+b' in Path('calc.go').read_text()"))
+        s = self.run_job(routes=(Route("scripted", worker),), allowed_paths=("calc.go",),
+                         gates=gates, reviewer=review, total_seconds=120, step_seconds=90)
+        self.assertEqual((s["status"], s["attempt"]), ("accepted", 1), s["reason"])
+
+    def test_external_cancel_before_start(self):
+        marker = self.root / "cancel"
+        marker.touch()
+        s = run(self.repo, self.folder, self.policy, cancel_file=marker)
+        self.assertEqual((s["status"], s["attempt"]), ("cancelled", 0))
+        self.assertFalse((self.folder / "clone").exists())
+
+    def test_cost_limit_blocks_next_dispatch(self):
+        worker = Route("writer", python("import os; from pathlib import Path;"
+            "Path('value').write_text('42');"
+            """Path(os.environ['HARNESS_METRICS_FILE']).write_text('{"cost":0.5}')"""))
+        s = self.run_job(routes=(worker,), max_cost_usd=.5)
+        self.assertEqual((s["status"], s["reason"]), ("exhausted", "cost_budget"))
+        self.assertEqual(s["metering"]["dispatches"], 1)
+        self.assertFalse((self.folder / "attempt-1").exists())
+
+    def test_cost_limit_requires_complete_price_reports(self):
+        s = self.run_job(max_cost_usd=10)
+        self.assertEqual((s["status"], s["reason"]), ("exhausted", "cost_unknown"))
+        self.assertEqual(s["metering"]["dispatches"], 1)
+        self.assertIsNone(s["cost"])
+
+
+    def test_rejects_config_drift(self):
+        self.run_job()
+        with self.assertRaisesRegex(ValueError, "original"):
+            self.run_job(max_attempts=100)
+
+
+if __name__ == "__main__":
+    unittest.main()

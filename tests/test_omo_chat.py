@@ -1,0 +1,242 @@
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from harness.omo import omo_chat
+
+
+# Runs as a real subprocess. All account data and files belong to the fixture.
+FAKE = r'''
+import fcntl, json, os, sys, time
+from pathlib import Path
+home = Path(os.environ["HOME"])
+mode = (home/"case").read_text()
+preset = "read-only" if "--no-tools" in sys.argv else ("ask" if mode=="ask" else "full-access")
+log = home / "trace"
+def emit(data):
+    print(json.dumps(data), flush=True)
+with log.open("a") as out:
+    out.write(json.dumps({"argv":sys.argv[1:], "cwd":os.getcwd(), "pgid":os.getpgrp(), "secret_present":"PRODUCTION_KEY" in os.environ})+"\n")
+if mode=="eperm":
+    print("mkdir: operation not permitted", home/".omo"/"agent", file=sys.stderr)
+    sys.exit(1)
+for line in sys.stdin:
+    cmd = json.loads(line)
+    with log.open("a") as out:
+        out.write(json.dumps(cmd)+"\n")
+    name=cmd["type"]
+    data={}
+    if name=="get_protocol_info": data={"mode":"classic","protocolVersion":1,"capabilities":["ui_answer_ledger"]}
+    elif name=="get_commands":
+        goal={"name":"goal","syntax":"slash","sourceInfo":{"source":"builtin","path":"<builtin:goal>"}}
+        skill={"name":"skill:ultrawork","syntax":"dollar","source":"skill","filePath":"/bundle/SKILL.md",
+               "sourceInfo":{"source":"extension:omo","scope":"system"}}
+        skills=[dict(skill,name="skill:"+mode_name,filePath="/bundle/"+mode_name+"/SKILL.md")
+                for mode_name in ("ulw-plan","ulw-execute","mass-ulw")]
+        data={"commands":[] if mode=="missing" else [goal,skill,*skills]}
+    elif name=="get_state":
+        data={"effectivePermissionPreset":preset, "permissionPresetStatus":"applied",
+              "model":{"provider":"fixture","id":"wrong" if mode=="mismatch" else "chat"}}
+    elif name=="set_permission_preset": preset=cmd["permissionPreset"]
+    elif name=="prompt":
+        if mode in ("baseline_accept", "baseline_reject") and "--no-tools" not in sys.argv:
+            source = Path("calc.go")
+            source.write_text(source.read_text().replace("a - b", "a + b"))
+        if cmd["message"].startswith("/goal "):
+            emit({"type":"command_invocation", "command":goal})
+        if cmd["message"].startswith("$ultrawork ") and mode!="unconfirmed":
+            emit({"type":"skill_invocation","skills":[{"name":"ultrawork","path":"/bundle/SKILL.md"}]})
+        if mode=="recipe":
+            item=next(row for row in skills if cmd["message"].startswith("$"+row["name"][6:]+" "))
+            emit({"type":"skill_invocation","skills":[{"name":item["name"][6:],"path":item["filePath"]}]})
+        if mode=="turn_limit":
+            for _ in range(13): emit({"type":"turn_start"})
+        if mode=="change":
+            assert {"read","edit","write"} <= set(sys.argv[sys.argv.index("--tools")+1].split(","))
+            Path("input").write_text("new")
+        if mode=="dialog":
+            emit({"type":"extension_ui_request","id":"7","method":"confirm","title":"SENSITIVE"})
+            time.sleep(30)
+        if mode=="worker_kill":
+            with (home/"lease").open("w") as lease:
+                fcntl.flock(lease, fcntl.LOCK_EX)
+                (home/"ready").write_text(str(os.getpid()))
+                time.sleep(5)
+        if mode=="hang": time.sleep(30)
+        if mode=="retry": emit({"type":"auto_retry_start"})
+        if mode=="error": emit({"type":"message_end","message":{"role":"assistant","stopReason":"error",
+            "providerDiagnostic":{"category":"quota"},"errorMessage":"SENSITIVE"}})
+        if mode=="tool": emit({"type":"tool_execution_start"})
+        emit({"type":"extension_ui_request","method":"notify"})
+        emit({"type":"agent_start"})
+        emit({"type":"agent_end"})
+        emit({"type":"agent_settled"})
+        emit({"type":"agent_idle"})
+    elif name=="get_last_assistant_text":
+        text = "READY"
+        if mode.startswith("baseline_") and "--no-tools" in sys.argv:
+            passed = mode == "baseline_accept"
+            text = json.dumps({"approved":passed,"finding":"none" if passed else "correctness"})
+        data = {"text":text}
+    elif name=="get_session_stats": data={"tokens":{"total":7,"input":4,"output":3}}
+    emit({"type":"response","command":name,"id":cmd["id"],"success":True,"data":data})
+'''
+
+
+class OmoChatTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        self.home, self.repo = root/"native", root/"repo"
+        self.repo.mkdir()
+        cfg = self.home/".omo"/"agent"
+        cfg.mkdir(parents=True)
+        (cfg/"settings.json").write_text(json.dumps({"defaultProvider":"fixture","defaultModel":"chat"}))
+        self.binary = root/"omo"
+        self.binary.write_text("#!" + sys.executable + "\n" + FAKE)
+        self.binary.chmod(0o700)
+        self.env = patch.dict(os.environ, HARNESS_OMO_HOME=str(self.home),
+                              HARNESS_OMO_BIN=str(self.binary), PRODUCTION_KEY="synthetic")
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def query(self, mode, engineering=False, **kwargs):
+        (self.home/"case").write_text(mode)
+        return omo_chat.ask("/an-inert-user-request", cwd=self.repo, engineering=engineering, **kwargs)
+
+    def trace(self):
+        return [json.loads(line) for line in (self.home/"trace").read_text().splitlines()]
+
+    def test_auxiliary_has_empty_workdir_no_credentials_and_no_tools(self):
+        self.assertEqual(self.query("ok"), "READY")
+        startup, *commands = self.trace()
+        self.assertFalse(startup["secret_present"])
+        self.assertNotEqual(startup["pgid"], os.getpgrp())
+        self.assertNotEqual(Path(startup["cwd"]), self.repo)
+        self.assertFalse(Path(startup["cwd"]).exists())
+        self.assertIn("--no-tools", startup["argv"])
+        sent = [c for c in commands if c["type"]=="prompt"]
+        self.assertEqual(len(sent), 1)
+        self.assertFalse(sent[0]["message"].startswith("/"))
+
+    def test_engineering_clamps_full_access_and_excludes_shell(self):
+        self.assertEqual(self.query("ok", True), "READY")
+        startup, *commands = self.trace()
+        self.assertEqual(Path(startup["cwd"]), self.repo)
+        args = startup["argv"]
+        tools = args[args.index("--tools")+1].split(",")
+        self.assertEqual(tools[:3], ["read", "edit", "write"])
+        self.assertEqual({t for t in tools[3:] if not t.startswith("mcp_serena_")}, {"tool_search"})
+        self.assertNotIn("bash", tools)
+        self.assertIn("external_directory=deny", args)
+        self.assertLess(next(i for i,c in enumerate(commands) if c["type"]=="set_permission_preset"),
+                        next(i for i,c in enumerate(commands) if c["type"]=="prompt"))
+
+    def test_keeps_operator_ask_preset(self):
+        self.assertEqual(self.query("ask", True), "READY")
+        self.assertNotIn("set_permission_preset", [x.get("type") for x in self.trace()])
+
+    def test_workflows_require_native_activation_and_limit_turns(self):
+        for case, workflow, error in (("ok","goal",None), ("ok","ultrawork",None),
+                                     ("missing","goal","native_workflow_unavailable"),
+                                     ("unconfirmed","ultrawork","native_invocation_unconfirmed"),
+                                     ("turn_limit","goal","native_turn_budget")):
+            with self.subTest(case=case, workflow=workflow):
+                if error:
+                    with self.assertRaises(omo_chat.OmoChatError) as failed:
+                        self.query(case, True, workflow=workflow)
+                    self.assertEqual(failed.exception.code, error)
+                    self.assertEqual(failed.exception.dispatched, case != "missing")
+                else:
+                    self.assertEqual(self.query(case, True, workflow=workflow), "READY")
+
+    def test_recipes_send_native_command_on_first_prompt(self):
+        plans = self.repo / ".omo/plans"
+        plans.mkdir(parents=True)
+        (plans / "approved.md").write_text("Approved fixture plan")
+        for mode in ("ulw-plan", "ulw-execute", "mass-ulw"):
+            with self.subTest(mode=mode):
+                trace = self.home / "trace"
+                trace.unlink(missing_ok=True)
+                plan = "approved" if mode == "ulw-execute" else None
+                self.assertEqual(self.query("recipe", True, workflow=mode, plan=plan), "READY")
+                messages = [c["message"] for c in self.trace() if c.get("type") == "prompt"]
+                self.assertEqual(messages, ["$" + mode + " " + (plan or "/an-inert-user-request")])
+
+    def test_rejects_interactive_request_without_reply_or_resend(self):
+        with self.assertRaises(omo_chat.OmoChatError) as err:
+            self.query("dialog", True)
+        self.assertEqual(err.exception.code, "operator_input_required")
+        self.assertTrue(err.exception.dispatched)
+        calls = [x.get("type") for x in self.trace()]
+        self.assertNotIn("extension_ui_response", calls)
+        self.assertEqual(calls.count("prompt"), 1)
+
+    def test_deadline_terminates_native(self):
+        with self.assertRaises(omo_chat.OmoChatError) as err:
+            self.query("hang", True, timeout=.6)
+        self.assertEqual(err.exception.code, "rpc_deadline")
+        self.assertTrue(err.exception.dispatched)
+
+    def test_killing_worker_group_also_stops_engineering_turn(self):
+        (self.home / "case").write_text("worker_kill")
+        script = "from pathlib import Path; import sys; from harness.omo import omo_chat; omo_chat.ask('hi', cwd=Path(sys.argv[1]), engineering=True)"
+        worker = subprocess.Popen([sys.executable, "-c", script, str(self.repo)],
+                                  cwd=Path(__file__).resolve().parents[1], start_new_session=True)
+        try:
+            ready = self.home / "ready"
+            until = time.monotonic() + 4
+            while not ready.exists() and time.monotonic() < until:
+                time.sleep(.01)
+            self.assertTrue(ready.exists())
+            with (self.home / "lease").open() as lease:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.killpg(worker.pid, signal.SIGKILL)
+                self.assertEqual(worker.wait(timeout=2), -signal.SIGKILL)
+                until = time.monotonic() + 1
+                while True:
+                    try:
+                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= until:
+                            self.fail("OmO retained its lease after supervisor killed the worker group")
+                        time.sleep(.01)
+        finally:
+            if worker.poll() is None:
+                os.killpg(worker.pid, signal.SIGKILL)
+                worker.wait(timeout=2)
+
+    def test_error_categories_and_side_effect_uncertainty(self):
+        for mode, code, sent in (("mismatch","native_model_mismatch",False),
+                                ("eperm","native_profile_write_denied",False),
+                                ("retry","native_retry_requested",True),
+                                ("error","provider_quota",True),
+                                ("tool","unexpected_auxiliary_tool",True)):
+            with self.subTest(mode=mode), self.assertRaises(omo_chat.OmoChatError) as err:
+                self.query(mode)
+            self.assertEqual(err.exception.code,code)
+            self.assertEqual(err.exception.dispatched,sent)
+            self.assertNotIn("SENSITIVE",str(err.exception))
+
+    def test_installed_package_profile_fallback(self):
+        self.env.stop()
+        package_dir = self.repo.parent/"plugin"
+        package_dir.mkdir()
+        (package_dir/"omo_profile.json").write_text(json.dumps({"home":str(self.home),"binary":str(self.binary)}))
+        with patch.object(omo_chat,"__file__", str(package_dir/"omo_chat.py")), patch.dict(os.environ,clear=True):
+            self.assertEqual(self.query("ok"), "READY")
+
+
+if __name__=="__main__":
+    unittest.main()

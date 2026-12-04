@@ -1,0 +1,4 @@
+name: omo-native
+kind: model-provider
+version: 0.1.0
+description: Local OmO Native process transport for Hermes chat completions.

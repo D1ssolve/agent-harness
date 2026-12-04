@@ -1,0 +1,11 @@
+title = "agent-harness gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Local runtime state and caches are never committed"
+paths = [
+  '''(^|/)\.runtime/''',
+  '''(^|/)__pycache__/''',
+]
