@@ -25,8 +25,7 @@ class OmoChatError(RuntimeError):
 class _AccountTurn(Native):
     """Use the native account store in place. Reuse classic RPC framing and deadlines."""
 
-    def __init__(self, cwd, timeout, engineering, workflow="direct", tool_names=None, supervised=False, channel=None,
-                 configured_default=False):
+    def __init__(self, cwd, timeout, engineering, workflow="direct", tool_names=None, supervised=False, channel=None):
         profile_file = Path(__file__).resolve().with_name("omo_profile.json")
         profile = json.loads(profile_file.read_text()) if profile_file.exists() else {}
         binary = os.environ.get("HARNESS_OMO_BIN") or profile.get("binary") or shutil.which("omo")
@@ -35,7 +34,6 @@ class _AccountTurn(Native):
             raise NativeError("omo_missing")
         super().__init__(cwd, binary=binary, seconds=timeout)
         self.channel = channel
-        self.configured_default = configured_default
         self.questions = {}
         self.receipts = {}
         self.last_activity = 0.0
@@ -57,19 +55,12 @@ class _AccountTurn(Native):
                                  or self.folder == agent or self.folder in agent.parents
                                  or agent in self.folder.parents):
             raise NativeError("unsafe_working_directory")
-        settings = json.loads((agent / "settings.json").read_text())
-        provider, model = settings.get("defaultProvider"), settings.get("defaultModel")
-        if not all(isinstance(x, str) and x and not x.startswith("-") for x in (provider, model)):
-            raise NativeError("native_default_model_missing")
         env = {"HOME": str(home), "OMO_CODING_AGENT_DIR": str(agent),
                "PATH": ":".join((str(Path(self.binary).parent), "/opt/homebrew/bin",
                                   "/usr/local/bin", "/usr/bin", "/bin")),
                "TMPDIR": tempfile.gettempdir(), "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}
-        # Opt-in callers let the native process select its configured default; the status check below still
-        # rejects any route that differs from the configured provider and model.
-        route = [] if self.configured_default else ["--provider", provider, "--model", model]
-        args = [self.binary, "--offline", "--mode", "rpc", "--no-session",
-                *route, "--no-model-fallback",
+        # OmO selects the provider and model itself; the harness never names or vets a route.
+        args = [self.binary, "--offline", "--mode", "rpc", "--no-session", "--no-model-fallback",
                 "--no-recommended-models", "--omo-senpi-telemetry-disabled",
                 "--omo-senpi-memory-disabled", "--omo-senpi-builtin-mcps-disabled",
                 "--no-extensions", "--no-skills", "--no-prompt-templates"]
@@ -97,10 +88,11 @@ class _AccountTurn(Native):
                 self.command("set_client_info", width=80, capabilities=["interactive_user", "question"])
             state = self.status()
             self.native_session_id = state.get("sessionId")
-            actual = state.get("model") or {}
-            if (actual.get("provider"), actual.get("id")) != (provider, model):
-                raise NativeError("native_model_mismatch")
-            self.selected_model = {"provider": provider, "model": model}
+            # Receipt only: record whatever route OmO reports, never reject on it.
+            actual = state.get("model")
+            actual = actual if isinstance(actual, dict) else {}
+            self.selected_model = {key: actual[field] for key, field in (("provider", "provider"), ("model", "id"))
+                                   if isinstance(actual.get(field), str) and actual[field]}
             if state.get("pendingDialogs") or state.get("pendingQuestions"):
                 raise NativeError("operator_input_required")
             preset = state.get("effectivePermissionPreset")
@@ -316,14 +308,14 @@ class _AccountTurn(Native):
 
 
 def ask(prompt: str, *, cwd: Path, timeout: float = 180, engineering: bool = False, usage=None,
-        workflow="direct", plan=None, tool_names=None, supervised=False, route_info=None, channel=None, keep_open=False,
-        configured_default=False) -> str:
-    """Run a bounded native session using the configured account and default model.
+        workflow="direct", plan=None, tool_names=None, supervised=False, route_info=None, channel=None,
+        keep_open=False) -> str:
+    """Run a bounded native session using the installed account and the route OmO selects.
 
     Engineering callers authorize the named checkout and its project context.
     On OmoChatError(dispatched=True) inspect the checkout before any new request.
     Callers own cross-request deduplication. Each invocation opens a fresh session.
-    configured_default omits the provider/model CLI flags; the configured route is still verified.
+    route_info receives the provider/model OmO reports, when it reports one.
     """
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 1024 * 1024:
         raise OmoChatError("invalid_prompt")
@@ -338,8 +330,7 @@ def ask(prompt: str, *, cwd: Path, timeout: float = 180, engineering: bool = Fal
             work = Path(cwd).resolve(strict=True) if engineering else Path(empty)
             if not work.is_dir():
                 raise NativeError("invalid_working_directory")
-            turn = _AccountTurn(work, timeout, engineering, workflow, tool_names, supervised, channel,
-                                configured_default)
+            turn = _AccountTurn(work, timeout, engineering, workflow, tool_names, supervised, channel)
             with turn:
                 if route_info is not None:
                     route_info.update(turn.selected_model)

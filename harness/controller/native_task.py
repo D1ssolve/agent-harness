@@ -43,8 +43,7 @@ def review(spec, usage, route):
               '"performance"), severity ("low", "medium", "high" or "critical"), file (a path changed in the diff), '
               'line (1-based line number of the problem in the candidate version of that file) and explanation '
               '(one sentence, at most 240 characters).\n' + request)
-    result = json.loads(ask(prompt, cwd=Path.cwd(), usage=usage, supervised=True, route_info=route,
-                            configured_default=proposal))
+    result = json.loads(ask(prompt, cwd=Path.cwd(), usage=usage, supervised=True, route_info=route))
     if not isinstance(result, dict) or type(result.get("approved")) is not bool:
         raise ValueError("invalid_review")
     if result["approved"]:
@@ -85,9 +84,8 @@ def propose(request, spec, usage, route, timeout):
         "type": "object", "minProperties": 1, "additionalProperties": False,
         "properties": {path: {"type": "string"} for path in files}})
     prompt = json.dumps(request, ensure_ascii=False).replace("$", r"\u0024")
-    # Non-engineering: an empty cwd, no tools, no context files, the configured default route.
-    text = ask(prompt, cwd=Path.cwd(), usage=usage, supervised=True, route_info=route, timeout=timeout,
-               configured_default=True)
+    # Non-engineering: an empty cwd, no tools, no context files, the route OmO selects.
+    text = ask(prompt, cwd=Path.cwd(), usage=usage, supervised=True, route_info=route, timeout=timeout)
     replacements = proposal_replacements(text, files)
     Path(output).write_text(json.dumps(replacements, ensure_ascii=False), encoding="utf-8")
 
