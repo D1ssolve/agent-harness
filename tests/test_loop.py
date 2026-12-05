@@ -359,10 +359,11 @@ class LoopTests(unittest.TestCase):
     def test_legacy_profile_fingerprint_and_receipt_are_unchanged(self):
         s = self.run_job()
         settings = asdict(self.policy)
-        for key in ("max_cost_usd", "conditional_gates", "isolation", "runtimes"):
+        for key in ("max_cost_usd", "conditional_gates", "isolation", "runtimes", "native_proposal_only"):
             settings.pop(key)
         self.assertEqual(s["policy"], hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest())
         self.assertNotIn("isolation", s["verification_receipt"])
+        self.assertNotIn("native_proposal_only", s["verification_receipt"])
 
     def test_isolation_fails_closed_without_dispatch(self):
         marker = self.root / "dispatched"
