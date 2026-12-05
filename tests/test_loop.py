@@ -1,14 +1,21 @@
+import hashlib
 import json
 import multiprocessing
+import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
-from dataclasses import replace
+import uuid
+from dataclasses import asdict, replace
 from pathlib import Path
+from unittest import mock
 
+from harness.controller import isolation
 from harness.controller.loop import ConditionalGate, Gate, Policy, Route, cancel, native_diagnostic, run, status
 from test_omo_chat import FAKE
 
@@ -348,6 +355,209 @@ class LoopTests(unittest.TestCase):
         self.run_job()
         with self.assertRaisesRegex(ValueError, "original"):
             self.run_job(max_attempts=100)
+
+    def test_legacy_profile_fingerprint_and_receipt_are_unchanged(self):
+        s = self.run_job()
+        settings = asdict(self.policy)
+        for key in ("max_cost_usd", "conditional_gates", "isolation", "runtimes"):
+            settings.pop(key)
+        self.assertEqual(s["policy"], hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest())
+        self.assertNotIn("isolation", s["verification_receipt"])
+
+    def test_isolation_fails_closed_without_dispatch(self):
+        marker = self.root / "dispatched"
+        touch = Gate("touch", python(f"from pathlib import Path; Path({str(marker)!r}).touch()"))
+        for name, launcher in (("missing", str(self.root / "no-bwrap")), ("unusable", "/usr/bin/false")):
+            with self.subTest(name=name):
+                self.folder = self.root / name
+                with mock.patch.object(isolation, "BWRAP_PATHS", (launcher,)):
+                    s = self.run_job(routes=(Route("touch", touch.argv),), gates=(touch,), reviewer=touch,
+                                     isolation="bwrap")
+                self.assertEqual(s["status"], "failed")
+                self.assertRegex(s["reason"],
+                    r"^isolation_unavailable/(sandbox_missing|sandbox_unusable|unsupported_platform)$")
+                self.assertEqual((s["attempt"], s["metering"]["dispatches"]), (0, 0))
+                self.assertFalse(any(e["stage"] in ("executor", "gate", "review") for e in s["events"]))
+                self.assertFalse(marker.exists())
+                self.assertFalse((self.folder / "clone").exists())
+                self.assertEqual(s["verification_receipt"]["isolation"], "bwrap")
+
+    def test_isolation_mode_is_bound_to_the_persisted_policy(self):
+        self.run_job()
+        with self.assertRaisesRegex(ValueError, "original"):
+            self.run_job(isolation="bwrap")
+        self.folder = self.root / "isolated"
+        with mock.patch.object(isolation, "BWRAP_PATHS", ()):
+            self.run_job(isolation="bwrap")
+        with self.assertRaisesRegex(ValueError, "original"):
+            self.run_job()
+
+    def test_rejects_unsafe_isolation_settings(self):
+        cases = [{"isolation": "chroot"}, {"runtimes": ("/opt/python",)}]
+        cases += [{"isolation": "bwrap", "runtimes": (path,)} for path in (
+            "/", "/opt", "/home/user/python", "/tmp/python", "/root/python", "opt/python", "/opt/../home/x")]
+        for changes in cases:
+            with self.subTest(**{k: str(v) for k, v in changes.items()}):
+                with self.assertRaises(ValueError):
+                    self.run_job(**changes)
+                self.assertFalse(self.folder.exists())
+
+    def test_sandbox_refuses_mounts_exposing_home_or_controller_state(self):
+        runtime = self.root / "runtime"
+        runtime.mkdir()
+        (self.root / "link").symlink_to(self.repo)
+        home = self.root / "home"
+        home.mkdir()
+        roots = (self.repo, self.folder)
+        with mock.patch.object(isolation, "_PRIVATE", ()), mock.patch.dict(os.environ, {"HOME": str(home)}):
+            self.assertEqual(isolation.mounts((str(runtime),), roots), (os.path.realpath(runtime),))
+            for name, path in (("contains", self.root), ("symlink", self.root / "link"),
+                               ("inside", self.repo), ("home", home)):
+                with self.subTest(configured=name), self.assertRaisesRegex(ValueError, "must not expose"):
+                    isolation.mounts((str(path),), roots)
+            with mock.patch.object(isolation, "_SYSTEM", (str(self.root),)):
+                with self.subTest(built_in="system"), self.assertRaisesRegex(ValueError, "must not expose"):
+                    isolation.mounts((), roots)
+        with self.assertRaisesRegex(ValueError, "approved"):
+            isolation.mounts((str(runtime),), roots)
+
+    def test_sandbox_command_mounts_only_the_step(self):
+        tree, step = self.root / "tree", self.root / "step"
+        tree.mkdir()
+        (tree / ".git").write_text("gitdir: /hidden\n")
+        argv = isolation.command("/usr/bin/bwrap", ("/opt/python",), ("/opt/python/bin/python3", "-I"), tree, step)
+        self.assertEqual(argv[-2:], ["/opt/python/bin/python3", "-I"])
+        options = argv[1:-2]
+        for flag in ("--unshare-all", "--die-with-parent", "--new-session"):
+            self.assertIn(flag, options)
+        binds = [tuple(options[i:i + 3]) for i, arg in enumerate(options)
+                 if arg in ("--bind", "--ro-bind", "--ro-bind-try")]
+        self.assertEqual([b[1:] for b in binds if b[0] == "--bind"], [(str(tree), "/work"), (str(step), "/step")])
+        self.assertIn(("--ro-bind", str(tree / ".git"), "/work/.git"), binds)
+        self.assertIn(("--ro-bind", "/opt/python", "/opt/python"), binds)
+        for broad in ("/", "/usr", "/usr/local", "/home", "/tmp", "/run", "/etc"):
+            self.assertNotIn(broad, [b[1] for b in binds])
+
+    def test_server_binds_isolation_and_excludes_native_jobs(self):
+        from harness import server
+        control = self.root / "control"
+        (control / "jobs").mkdir(parents=True)
+        command = lambda name, argv: {"name": name, "argv": list(argv)}
+        job = {"repo": str(self.repo), "routes": [command("local", WRITE)], "gates": [command("acceptance", CHECK)],
+               "reviewer": command("review", CHECK), "allowed_paths": ["value"], "max_attempts": 1,
+               "step_seconds": 3, "total_seconds": 30, "isolation": "bwrap", "runtimes": ["/opt/python"]}
+        parsed = server.policy(job)
+        self.assertEqual((parsed.isolation, parsed.runtimes), ("bwrap", ("/opt/python",)))
+        self.assertEqual(server.policy({**job, "isolation": "none", "runtimes": []}).isolation, "none")
+        with self.assertRaisesRegex(ValueError, "invalid isolation configuration"):
+            server.policy({**job, "runtimes": "/opt/python"})
+        (control / "jobs" / "iso.json").write_text(json.dumps(
+            {**job, "native_baseline_task": "Change value", "allow_native_engineering": True}))
+        with self.assertRaisesRegex(ValueError, "isolation_excludes_native_engineering"):
+            server.start_job(control, {"job": "iso"})
+        self.assertFalse((control / "runs").exists())
+
+
+def _processes(token):
+    # Only the spawned descendant carries the token as a whole argument; its parent embeds it in source.
+    found = []
+    for entry in Path("/proc").iterdir():
+        try:
+            if entry.name.isdigit() and token.encode() in (entry / "cmdline").read_bytes().split(b"\0"):
+                found.append(entry.name)
+        except OSError:
+            continue
+    return found
+
+
+class BubblewrapTests(unittest.TestCase):
+    """Real Linux confinement. CI sets HARNESS_REQUIRE_BWRAP=1 so this class cannot silently skip."""
+
+    git = LoopTests.git
+    run_job = LoopTests.run_job
+
+    def setUp(self):
+        try:
+            isolation.locate("bwrap")
+            runtime = os.path.realpath(sys.base_prefix)
+            runtimes = () if runtime == "/usr" or runtime.startswith("/usr/") else (runtime,)
+            isolation.check_mode("bwrap", runtimes)
+        except (isolation.Unavailable, ValueError) as exc:
+            if os.environ.get("HARNESS_REQUIRE_BWRAP") == "1":
+                self.fail(f"required Bubblewrap check cannot run: {exc}")
+            self.skipTest(f"Bubblewrap unavailable: {exc}")
+        LoopTests.setUp(self)
+        self.exe = os.path.realpath(sys.executable)
+        check = Gate("acceptance", self.python("from pathlib import Path; assert Path('value').read_text() == '42';"
+                                               "(Path.home() / 'scratch').write_text('ok')"))
+        self.policy = replace(self.policy, routes=(Route("local", self.python("from pathlib import Path;"
+                              "Path('value').write_text('42')")),), gates=(check,), reviewer=check,
+                              isolation="bwrap", runtimes=runtimes, step_seconds=20, total_seconds=90)
+
+    def python(self, source):
+        return (self.exe, "-I", "-c", source)
+
+    def test_steps_see_only_their_worktree(self):
+        secret = self.root / "secret"
+        secret.write_text("SENSITIVE")
+        escape = self.root / "escape"
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+        port = listener.getsockname()[1]
+        unrelated = [str(secret), str(self.folder / "state.json"), str(self.repo / "value"),
+                     str(Path(__file__).resolve())]
+        probe = self.python(f"""
+import os, socket
+from pathlib import Path
+def denied(action):
+    try:
+        action()
+    except OSError:
+        return True
+    return False
+assert Path.cwd() == Path('/work') and Path('value').read_text() == '0'
+assert os.environ['HOME'] == '/step/home' and 'HARNESS_LEAK' not in os.environ
+assert os.getpid() < 10
+for target in {unrelated!r}:
+    assert denied(lambda: open(target).read()), target
+assert denied(lambda: open({str(escape)!r}, 'w').write('x'))
+assert denied(lambda: os.listdir({str(Path.home())!r}))
+assert denied(lambda: open('.git', 'a').write('x'))
+assert denied(lambda: socket.create_connection(('127.0.0.1', {port}), timeout=2))
+Path('value').write_text('42')
+""")
+        with mock.patch.dict(os.environ, {"HARNESS_LEAK": "1"}):
+            s = self.run_job(routes=(Route("probe", probe),), max_attempts=1)
+        self.assertEqual((s["status"], s["reason"]), ("accepted", "checks_passed"))
+        self.assertEqual(self.git("show", s["commit"] + ":value", cwd=s["worktree"]), b"42")
+        self.assertEqual((self.repo / "value").read_text(), "0")
+        self.assertEqual(secret.read_text(), "SENSITIVE")
+        self.assertEqual(s["verification_receipt"]["isolation"], "bwrap")
+        self.assertFalse(escape.exists())
+        listener.setblocking(False)
+        with self.assertRaises(BlockingIOError):
+            listener.accept()
+
+    def test_timeout_kills_every_sandboxed_process(self):
+        token = uuid.uuid4().hex
+        hung = self.python("import subprocess, sys, time;"
+                           f"subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', {token!r}],"
+                           "start_new_session=True); time.sleep(60)")
+        outcome = {}
+        worker = threading.Thread(target=lambda: outcome.update(
+            self.run_job(routes=(Route("hung", hung),), step_seconds=4, max_attempts=1)))
+        worker.start()
+        deadline = time.monotonic() + 10
+        while not _processes(token):
+            self.assertLess(time.monotonic(), deadline, "sandboxed descendant never started")
+            time.sleep(.02)
+        worker.join(30)
+        self.assertEqual(outcome["reason"], "attempt_budget/timeout")
+        deadline = time.monotonic() + 5
+        while _processes(token):
+            self.assertLess(time.monotonic(), deadline, "sandboxed descendant survived the step")
+            time.sleep(.02)
+        self.assertFalse(any((self.folder / "scratch").iterdir()))
 
 
 if __name__ == "__main__":

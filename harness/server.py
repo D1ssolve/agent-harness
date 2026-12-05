@@ -35,6 +35,10 @@ def policy(data):
             or not isinstance(rule["paths"], list) or not all(isinstance(path, str) for path in rule["paths"])
             for rule in conditional)):
         raise ValueError("invalid conditional gate configuration")
+    isolation, runtimes = data.get("isolation", "none"), data.get("runtimes", [])
+    if (not isinstance(isolation, str) or not isinstance(runtimes, list)
+            or not all(isinstance(path, str) for path in runtimes)):
+        raise ValueError("invalid isolation configuration")
     return loop.Policy(
         routes=tuple(command(x, loop.Route) for x in data["routes"]),
         gates=tuple(command(x, loop.Gate) for x in data["gates"]),
@@ -43,7 +47,8 @@ def policy(data):
         step_seconds=data["step_seconds"], total_seconds=data["total_seconds"],
         max_cost_usd=data.get("max_cost_usd"),
         conditional_gates=tuple(loop.ConditionalGate(command(rule, loop.Gate), tuple(rule["paths"]))
-                                for rule in conditional))
+                                for rule in conditional),
+        isolation=isolation, runtimes=tuple(runtimes))
 
 
 def read_job(control, name, selected=None):
@@ -204,6 +209,9 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
         if not isinstance(baseline, str) or not baseline.strip():
             raise ValueError("Invalid baseline task")
         task = baseline
+    if task is not None and data.get("isolation", "none") != "none":
+        # Native OmO needs cloud provider access, which offline isolation never grants.
+        raise ValueError("isolation_excludes_native_engineering")
     request = args.get("request_id")
     if request is not None and (not isinstance(request, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", request)):
         raise ValueError("invalid request_id")
