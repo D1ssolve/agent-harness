@@ -193,7 +193,7 @@ def parse_task(value):
 
 
 def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=False, auto_intent=None,
-              selected=None, contract=None):
+              selected=None, contract=None, auto=False):
     interactive = task is not None
     data = read_job(control, args["job"], selected)
     baseline = data.get("native_baseline_task")
@@ -223,11 +223,17 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
                 previous = json.loads((folder / "native-task.json").read_text())
                 if (previous["task"], previous.get("requested_workflow", previous.get("workflow", "direct")),
                         previous.get("plan"), previous.get("keep_open", False), previous.get("auto_intent"),
-                        previous.get("contract")) != (task, workflow, plan, keep_open, auto_intent, contract):
+                        previous.get("contract"), previous.get("auto_selected", auto)) != (
+                        task, workflow, plan, keep_open, auto_intent, contract, auto):
                     if contract is not None or previous.get("contract") is not None:
                         raise ValueError("request_id_contract_conflict")
                     raise ValueError("request_id already used for a different task or workflow")
             return folder
+        allowed = None
+        if task is not None:
+            # Validate operator risk rules against the original profile, then evaluate the
+            # task's enforced scope. Neither task text nor an explicit mode can relax them.
+            allowed = workflows.risk_allowed(data, (contract or {}).get("allowed_paths") or data["allowed_paths"])
         if contract is not None:
             if "worktree_binding" in data:
                 raise ValueError("task_contract_requires_isolated_project")
@@ -250,14 +256,26 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
             staged.mkdir(mode=0o700)
             if task is not None:
                 requested_workflow = workflow
-                if auto_intent in workflows.ALTERNATIVES:
-                    recommendation = workflows.recommend(workflow_catalog(control, data), auto_intent)
+                # An explicit mode or an approved plan is never replaced; under a risk rule it
+                # must itself be permitted, installed and enabled. Nothing downgrades silently.
+                fixed = not auto or plan is not None
+                if allowed is not None and fixed and workflow not in allowed:
+                    raise ValueError("workflow_not_allowed_by_risk_policy")
+                if auto_intent in workflows.ALTERNATIVES or allowed is not None:
+                    recommendation = workflows.pick(workflow_catalog(control, data), workflow,
+                        () if fixed else workflows.ALTERNATIVES.get(auto_intent, ()), allowed)
                     if not recommendation["available"]:
+                        if allowed is not None:
+                            raise ValueError("required_workflow_unavailable")
                         raise dialogue.DialogueError("no_available_workflow_for_intent")
                     workflow = recommendation["workflow"]
                 native_spec = {"project": args["job"], "requested_workflow": requested_workflow, "auto_intent": auto_intent, "task": task, "files": data["allowed_paths"],
                                "workflow": workflow, "plan": plan, "tools": workflows.tools_for(data, workflow),
                                "home": os.environ["HARNESS_OMO_HOME"], "binary": os.environ["HARNESS_OMO_BIN"]}
+                if allowed is not None:
+                    # Bind replays to how the workflow was chosen, so an explicit request cannot
+                    # reuse this request_id to attach to an automatically escalated run.
+                    native_spec["auto_selected"] = auto
                 if contract is not None:
                     native_spec["contract"] = contract
                 if "worktree_binding" in data:
@@ -401,9 +419,10 @@ def call(control, name, args, *, selected=None):
         keep_open = args.get("keep_open", args.get("intent") is not None or workflow in {"ulw-plan", "ulw-research"})
         if type(keep_open) is not bool:
             raise dialogue.DialogueError("invalid_keep_open")
+        auto = args.get("workflow", "auto") == "auto"
         folder = start_job(control, {"job":args["project"], "request_id":args["request_id"]}, task, workflow, plan, keep_open,
-                           args.get("intent") if args.get("workflow", "auto") == "auto" else None,
-                           selected=selected, contract=contract)
+                           args.get("intent") if auto else None,
+                           selected=selected, contract=contract, auto=auto)
         return dict(run_id=folder.name, **summary(folder))
     field = TOOLS[name][1]
     supplied = set(args) - ({"request_id"} if name == "job_start" else set())
@@ -416,7 +435,8 @@ def call(control, name, args, *, selected=None):
         catalog = workflow_catalog(control, project)
         result = {"project": args["project"], "workflows": catalog}
         if "intent" in args:
-            result["recommendation"] = workflows.recommend(catalog, args["intent"])
+            result["recommendation"] = workflows.recommend(
+                catalog, args["intent"], workflows.risk_allowed(project, project["allowed_paths"]))
         return result
     if name == "omo_health":
         with tempfile.TemporaryDirectory(dir=control) as tmp, Native(Path(tmp)) as rpc:
