@@ -80,6 +80,39 @@ class LoopTests(unittest.TestCase):
         self.assertFalse((Path(s["worktree"]) / "tests").exists())
         self.assertIn("scope_violation", [e.get("reason") for e in s["events"]])
 
+    def test_receipt_records_candidate_and_checks_by_attempt(self):
+        fail_once = Gate("repeat", python("import os; assert os.environ['HARNESS_ATTEMPT'] == '2'"))
+        same_name = replace(self.policy.gates[0], name="repeat")
+        s = self.run_job(gates=(fail_once, same_name))
+        receipt = status(self.folder)["verification_receipt"]
+        self.assertEqual(receipt["version"], 1)
+        self.assertEqual((receipt["decision"], receipt["base_sha"], receipt["policy_sha256"]),
+                         ("accepted", self.git("rev-parse", "HEAD").decode(), s["policy"]))
+        first, second = receipt["attempts"]
+        self.assertRegex(first["candidate_sha"], r"^[0-9a-f]{40}$")
+        self.assertEqual(first["rollback_reason"], "gate/repeat/exit_1")
+        self.assertEqual([c["result"] for c in first["checks"]], ["exit_1", "not_run", "not_run"])
+        self.assertEqual([c["result"] for c in second["checks"]], ["pass", "pass", "pass"])
+        self.assertEqual(second["candidate_sha"], receipt["accepted_sha"])
+        self.assertEqual(receipt["accepted_sha"], s["commit"])
+        self.assertEqual(self.run_job(gates=(fail_once, same_name))["verification_receipt"], receipt)
+
+    def test_rejected_and_unstarted_checks_are_distinct(self):
+        fail = Gate("review", python("exit(9)"))
+        s = self.run_job(reviewer=fail, max_attempts=1)
+        receipt = s["verification_receipt"]
+        self.assertIsNone(receipt["accepted_sha"])
+        self.assertEqual(receipt["decision"], "exhausted")
+        attempt = receipt["attempts"][0]
+        self.assertIsNotNone(attempt["candidate_sha"])
+        self.assertEqual([c["result"] for c in attempt["checks"]], ["pass", "exit_9"])
+        self.folder = self.root / "no-candidate"
+        s = self.run_job(routes=(Route("worker", python("exit(36)")),), max_attempts=1)
+        attempt = s["verification_receipt"]["attempts"][0]
+        self.assertIsNone(attempt["candidate_sha"])
+        self.assertEqual(attempt["executor"]["result"], "exit_36")
+        self.assertEqual([c["result"] for c in attempt["checks"]], ["not_run", "not_run"])
+
     def test_each_gate_reads_a_clean_commit(self):
         mutate = Gate("mutate", python("from pathlib import Path; Path('value').unlink()"))
         s = self.run_job(gates=(mutate, self.policy.gates[0]))
@@ -116,6 +149,7 @@ class LoopTests(unittest.TestCase):
         self.assertEqual((s["status"], s["attempt"]), ("accepted", 2))
         self.assertTrue(any(e["stage"] == "recovered" for e in s["events"]))
         self.assertFalse(any((self.folder / "scratch").iterdir()))
+        self.assertEqual(s["verification_receipt"]["attempts"][0]["executor"]["result"], "no_result")
 
     def test_cancel_and_concurrent_resume(self):
         p = replace(self.policy, routes=(Route("slow", python("import time; time.sleep(60)")),))
