@@ -28,7 +28,25 @@ def main(argv: list[str] | None = None) -> int:
     pair.add_argument("right", type=Path)
     pair.add_argument("--left-config", required=True)
     pair.add_argument("--right-config", required=True)
+    registered = modes.add_parser(
+        "run-registered", help="preflight (default) or execute a reviewed registered native A/B plan")
+    registered.add_argument("--control", type=Path, required=True, help="trusted operator control directory")
+    registered.add_argument("--manifest", type=Path, required=True, help="trusted v1 manifest of cases and job names")
+    registered.add_argument("--execute", metavar="PLAN_SHA256",
+                            help="explicitly execute the plan with this preflight digest, which the operator has "
+                                 "already reviewed and approved; not a substitute for that approval")
     args = parser.parse_args(argv)
+    if args.action == "run-registered":
+        from .registered import PlanError, execute, preflight
+        try:
+            if args.execute is None:
+                print(json.dumps(preflight(args.control, args.manifest), indent=2, sort_keys=True))
+                return 0
+            result, code = execute(args.control, args.manifest, args.execute)
+        except PlanError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return code
     if args.action == "compare":
         try:
             left = json.loads(args.left.read_text(encoding="utf-8"))
