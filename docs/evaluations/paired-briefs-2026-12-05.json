@@ -1,0 +1,253 @@
+{
+  "version": 1,
+  "mode": "paired-live",
+  "model_used": true,
+  "reviewer": "independent-native-diff-and-checks-only",
+  "budget": {
+    "max_attempts": 1,
+    "step_seconds": 60,
+    "total_seconds": 110
+  },
+  "trials": [
+    {
+      "case": "idempotent-count",
+      "fixture_sha256": "52f469d2e3e4beccc31fabd7a01447a565820fd44e4be38aa600a72d8ad21b0d",
+      "configuration": "plain",
+      "decision": "accepted",
+      "terminal_stage": "omo-diff-review",
+      "elapsed_seconds": 20.213,
+      "attempts": 1,
+      "interventions": 0,
+      "cost": null,
+      "usage": {
+        "input": 8,
+        "output": 1044,
+        "cacheRead": 89179,
+        "cacheWrite": 71468,
+        "total": 161699
+      },
+      "verification_receipt": {
+        "version": 1,
+        "decision": "accepted",
+        "reason": "checks_passed",
+        "base_sha": "cd4f65ef736321a169c3fa8d3fb398b5809a7280",
+        "accepted_sha": "999e7678f532ccc7559eed93e0ff2958152c57bb",
+        "policy_sha256": "84fd3195da0d16e25cd3eceb5f378cfcfc10cbd9620c16449181df33e115dfdf",
+        "attempts": [
+          {
+            "attempt": 1,
+            "candidate_sha": "999e7678f532ccc7559eed93e0ff2958152c57bb",
+            "executor": {
+              "name": "omo-native-direct",
+              "result": "pass"
+            },
+            "checks": [
+              {
+                "role": "gate",
+                "name": "visible",
+                "result": "pass"
+              },
+              {
+                "role": "gate",
+                "name": "held-out",
+                "result": "pass"
+              },
+              {
+                "role": "review",
+                "name": "omo-diff-review",
+                "result": "pass"
+              }
+            ]
+          }
+        ]
+      },
+      "run_id": "c094fed3-e75f-5e45-b14e-9e03a6b3be33"
+    },
+    {
+      "case": "idempotent-count",
+      "fixture_sha256": "52f469d2e3e4beccc31fabd7a01447a565820fd44e4be38aa600a72d8ad21b0d",
+      "configuration": "explicit",
+      "decision": "accepted",
+      "terminal_stage": "omo-diff-review",
+      "elapsed_seconds": 16.679,
+      "attempts": 1,
+      "interventions": 0,
+      "cost": null,
+      "usage": {
+        "input": 8,
+        "output": 852,
+        "cacheRead": 89271,
+        "cacheWrite": 71263,
+        "total": 161394
+      },
+      "verification_receipt": {
+        "version": 1,
+        "decision": "accepted",
+        "reason": "checks_passed",
+        "base_sha": "cd4f65ef736321a169c3fa8d3fb398b5809a7280",
+        "accepted_sha": "f20fc485e2ee859cb64111e1b51291b7b29cbaf0",
+        "policy_sha256": "00d249d8f74799f186c3a27009673613077120f4315aaeb7b90cbaddcece0e5c",
+        "attempts": [
+          {
+            "attempt": 1,
+            "candidate_sha": "f20fc485e2ee859cb64111e1b51291b7b29cbaf0",
+            "executor": {
+              "name": "omo-native-direct",
+              "result": "pass"
+            },
+            "checks": [
+              {
+                "role": "gate",
+                "name": "visible",
+                "result": "pass"
+              },
+              {
+                "role": "gate",
+                "name": "held-out",
+                "result": "pass"
+              },
+              {
+                "role": "review",
+                "name": "omo-diff-review",
+                "result": "pass"
+              }
+            ]
+          }
+        ]
+      },
+      "run_id": "a7c85bcb-a873-5d63-9180-49b413a10593"
+    },
+    {
+      "case": "page-count",
+      "fixture_sha256": "1f5a9cc26700bb9e76b6f3ac75798d6f62d79f50780275fa677e7b973be8a4bb",
+      "configuration": "explicit",
+      "decision": "accepted",
+      "terminal_stage": "omo-diff-review",
+      "elapsed_seconds": 15.146,
+      "attempts": 1,
+      "interventions": 0,
+      "cost": null,
+      "usage": {
+        "input": 8,
+        "output": 725,
+        "cacheRead": 89219,
+        "cacheWrite": 71056,
+        "total": 161008
+      },
+      "verification_receipt": {
+        "version": 1,
+        "decision": "accepted",
+        "reason": "checks_passed",
+        "base_sha": "174660d7a810bd0bed8793bd89498ba3dd931271",
+        "accepted_sha": "4a392a686e3ecad4a435c1adc5dbf232c810ac3b",
+        "policy_sha256": "a431209335502e131755fbb5f7c62c64d1322c28fe944c06ef21f2ef6d8491f0",
+        "attempts": [
+          {
+            "attempt": 1,
+            "candidate_sha": "4a392a686e3ecad4a435c1adc5dbf232c810ac3b",
+            "executor": {
+              "name": "omo-native-direct",
+              "result": "pass"
+            },
+            "checks": [
+              {
+                "role": "gate",
+                "name": "visible",
+                "result": "pass"
+              },
+              {
+                "role": "gate",
+                "name": "held-out",
+                "result": "pass"
+              },
+              {
+                "role": "review",
+                "name": "omo-diff-review",
+                "result": "pass"
+              }
+            ]
+          }
+        ]
+      },
+      "run_id": "085afda7-12cc-5247-b3e5-463d079c1055"
+    },
+    {
+      "case": "page-count",
+      "fixture_sha256": "1f5a9cc26700bb9e76b6f3ac75798d6f62d79f50780275fa677e7b973be8a4bb",
+      "configuration": "plain",
+      "decision": "accepted",
+      "terminal_stage": "omo-diff-review",
+      "elapsed_seconds": 16.821,
+      "attempts": 1,
+      "interventions": 0,
+      "cost": null,
+      "usage": {
+        "input": 8,
+        "output": 809,
+        "cacheRead": 89107,
+        "cacheWrite": 71065,
+        "total": 160989
+      },
+      "verification_receipt": {
+        "version": 1,
+        "decision": "accepted",
+        "reason": "checks_passed",
+        "base_sha": "174660d7a810bd0bed8793bd89498ba3dd931271",
+        "accepted_sha": "ee5449c7f6a39c9a51ac298182fc7c47afd34124",
+        "policy_sha256": "a547cf6f99d125fe801996ae69482e9f6bdc39af2f919328d1b261d4cf669a7e",
+        "attempts": [
+          {
+            "attempt": 1,
+            "candidate_sha": "ee5449c7f6a39c9a51ac298182fc7c47afd34124",
+            "executor": {
+              "name": "omo-native-direct",
+              "result": "pass"
+            },
+            "checks": [
+              {
+                "role": "gate",
+                "name": "visible",
+                "result": "pass"
+              },
+              {
+                "role": "gate",
+                "name": "held-out",
+                "result": "pass"
+              },
+              {
+                "role": "review",
+                "name": "omo-diff-review",
+                "result": "pass"
+              }
+            ]
+          }
+        ]
+      },
+      "run_id": "07131851-6f50-5766-b4a9-c51b73ac79fc"
+    }
+  ],
+  "observed_routes": [
+    [
+      "anthropic-subscription",
+      "claude-opus-5-5"
+    ]
+  ],
+  "implementation_sha256": "c725f9765f4ffca0f6f2ba5cad36cb4361e8a7bc84c15f716da5c15f8ed46bc0",
+  "harness_base_commit": "32bea7ce8d1ece680fe1d1c73fc31f3d5c7558fc",
+  "comparison_design": {
+    "variants": [
+      "plain",
+      "explicit"
+    ],
+    "order": [
+      "idempotent-count/plain",
+      "idempotent-count/explicit",
+      "page-count/explicit",
+      "page-count/plain"
+    ],
+    "review_blinding": "temporary review-input change removes task field",
+    "hidden_tests_sent": false,
+    "reference_sent": false,
+    "provider_overridden": false
+  }
+}
