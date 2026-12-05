@@ -216,6 +216,13 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
                      or data.get("isolation") != "bwrap"):
         # First scope: an operator-registered, noninteractive direct baseline in a disposable bwrap worktree.
         raise ValueError("native_proposal_unsupported")
+    block_mcp = data.get("native_block_mcp", False)
+    if type(block_mcp) is not bool:
+        raise ValueError("invalid_native_block_mcp")
+    if block_mcp and (interactive or baseline is None or "worktree_binding" in data or workflow not in {"direct", "goal"}
+                      or plan is not None or keep_open or auto_intent is not None or contract is not None):
+        # Operator opt-in only for a registered, noninteractive direct or goal baseline in a disposable checkout.
+        raise ValueError("native_block_mcp_unsupported")
     if task is not None and data.get("isolation", "none") != "none" and not proposal:
         # Native OmO needs cloud provider access, which offline isolation never grants.
         # Proposal mode keeps only the exact no-tool adapter outside the jail; gates stay confined.
@@ -290,6 +297,11 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
                                "home": os.environ["HARNESS_OMO_HOME"], "binary": os.environ["HARNESS_OMO_BIN"]}
                 if proposal:
                     native_spec["proposal_only"] = True
+                if block_mcp:
+                    if workflow not in {"direct", "goal"}:
+                        # A risk rule may have selected another workflow; never dispatch it under this overlay.
+                        raise ValueError("native_block_mcp_unsupported")
+                    native_spec["native_block_mcp"] = True
                 if allowed is not None:
                     # Bind replays to how the workflow was chosen, so an explicit request cannot
                     # reuse this request_id to attach to an automatically escalated run.

@@ -26,7 +26,9 @@ log = home / "trace"
 def emit(data):
     print(json.dumps(data), flush=True)
 with log.open("a") as out:
-    out.write(json.dumps({"argv":sys.argv[1:], "cwd":os.getcwd(), "pgid":os.getpgrp(), "secret_present":"PRODUCTION_KEY" in os.environ, "user":os.environ.get("USER")})+"\n")
+    overlay = Path(".omo/settings.json")
+    out.write(json.dumps({"argv":sys.argv[1:], "cwd":os.getcwd(), "pgid":os.getpgrp(), "secret_present":"PRODUCTION_KEY" in os.environ, "user":os.environ.get("USER"),
+                          "overlay":overlay.read_text() if overlay.is_file() else None})+"\n")
 if mode=="eperm":
     print("mkdir: operation not permitted", home/".omo"/"agent", file=sys.stderr)
     sys.exit(1)
@@ -45,6 +47,8 @@ for line in sys.stdin:
         skills=[dict(skill,name="skill:"+mode_name,filePath="/bundle/"+mode_name+"/SKILL.md")
                 for mode_name in ("ulw-plan","ulw-execute","mass-ulw")]
         data={"commands":[] if mode=="missing" else [goal,skill,*skills]}
+        if mode=="mcp_live":
+            data["commands"].append({"name":"mcp","syntax":"slash","sourceInfo":{"source":"builtin","path":"<builtin:mcp>"}})
     elif name=="get_state":
         data={"effectivePermissionPreset":preset, "permissionPresetStatus":"applied"}
         if mode!="nomodel":
@@ -69,6 +73,8 @@ for line in sys.stdin:
         if mode=="recipe":
             item=next(row for row in skills if cmd["message"].startswith("$"+row["name"][6:]+" "))
             emit({"type":"skill_invocation","skills":[{"name":item["name"][6:],"path":item["filePath"]}]})
+        if mode=="artifact": Path(".omo/later.txt").write_text("new")
+        if mode=="tamper": Path(".omo/settings.json").write_text("{}")
         if mode=="turn_limit":
             for _ in range(13): emit({"type":"turn_start"})
         if mode in ("change", "conditional-logic"):
@@ -317,6 +323,76 @@ class OmoChatTests(unittest.TestCase):
         startup, *commands = self.trace()
         self.assertIsNone(startup["user"])
         self.assertIn("prompt", [c["type"] for c in commands])
+
+    def test_block_mcp_overlay_flags_and_cleanup(self):
+        overlay = omo_chat.BLOCK_MCP_SETTINGS.decode()
+        for engineering, workflow in ((True, "direct"), (True, "goal"), (False, "direct")):
+            with self.subTest(engineering=engineering, workflow=workflow):
+                (self.home/"trace").unlink(missing_ok=True)
+                self.assertEqual(self.query("ok", engineering, workflow=workflow, block_mcp=True), "READY")
+                startup, *commands = self.trace()
+                argv = startup["argv"]
+                self.assertEqual(startup["overlay"], overlay)
+                self.assertEqual(Path(startup["cwd"]) == self.repo, engineering)
+                self.assertIn("--approve", argv)
+                self.assertNotIn("--no-approve", argv)
+                for flag in ("--no-context-files", "--no-nested-agents", "--no-extensions", "--no-skills"):
+                    self.assertIn(flag, argv)
+                if engineering:
+                    tools = argv[argv.index("--tools")+1].split(",")
+                    self.assertFalse([t for t in tools if t == "tool_search" or t.startswith("mcp")])
+                types = [c["type"] for c in commands]
+                self.assertLess(types.index("get_commands"), types.index("prompt"))
+                self.assertFalse((self.repo/".omo").exists())
+        # Default workflows keep their flags and never receive the overlay.
+        (self.home/"trace").unlink()
+        self.assertEqual(self.query("ok", True), "READY")
+        startup = self.trace()[0]
+        self.assertIsNone(startup["overlay"])
+        self.assertNotIn("--approve", startup["argv"])
+
+    def test_block_mcp_refuses_collisions_symlinks_and_unsupported_modes(self):
+        outside = self.repo.parent/"outside"
+        outside.mkdir()
+        for name, make in ((".omo", Path.mkdir), (".pi", Path.mkdir), (".claude", Path.mkdir),
+                           (".mcp.json", lambda p: p.write_text("{}")),
+                           (".omo", lambda p: p.symlink_to(outside)),
+                           (".mcp.json", lambda p: p.symlink_to(self.repo.parent/"missing"))):
+            with self.subTest(name=name, make=make):
+                make(self.repo/name)
+                with self.assertRaises(omo_chat.OmoChatError) as err:
+                    self.query("ok", True, block_mcp=True)
+                self.assertEqual(err.exception.code, "native_overlay_collision")
+                self.assertFalse(err.exception.dispatched)
+                self.assertTrue(os.path.lexists(self.repo/name))
+                self.assertEqual(list(outside.iterdir()), [])
+                (self.repo/name).rmdir() if (self.repo/name).is_dir() and not (self.repo/name).is_symlink() \
+                    else (self.repo/name).unlink()
+        for kwargs in ({"workflow": "ultrawork"}, {"workflow": "goal", "plan": "approved"}):
+            with self.subTest(**kwargs), self.assertRaises(omo_chat.OmoChatError) as err:
+                self.query("ok", True, block_mcp=True, **kwargs)
+            self.assertEqual(err.exception.code, "native_block_mcp_unsupported")
+        self.assertFalse((self.home/"trace").exists())
+        self.assertEqual(list(self.repo.iterdir()), [])
+
+    def test_block_mcp_advertised_mcp_blocks_dispatch(self):
+        with self.assertRaises(omo_chat.OmoChatError) as err:
+            self.query("mcp_live", True, block_mcp=True)
+        self.assertEqual(err.exception.code, "native_mcp_not_blocked")
+        self.assertFalse(err.exception.dispatched)
+        self.assertNotIn("prompt", [c.get("type") for c in self.trace()])
+        self.assertFalse((self.repo/".omo").exists())
+
+    def test_block_mcp_keeps_later_artifacts_and_rejects_tampering(self):
+        self.assertEqual(self.query("artifact", True, block_mcp=True), "READY")
+        self.assertEqual(sorted(p.name for p in (self.repo/".omo").iterdir()), ["later.txt"])
+        (self.repo/".omo"/"later.txt").unlink()
+        (self.repo/".omo").rmdir()
+        with self.assertRaises(omo_chat.OmoChatError) as err:
+            self.query("tamper", True, block_mcp=True)
+        self.assertEqual(err.exception.code, "native_overlay_tampered")
+        self.assertTrue(err.exception.dispatched)
+        self.assertEqual((self.repo/".omo"/"settings.json").read_text(), "{}")
 
     def test_installed_package_profile_fallback(self):
         self.env.stop()
