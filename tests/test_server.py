@@ -86,6 +86,86 @@ class MCPTests(unittest.TestCase):
         trace = [json.loads(line) for line in (account / "trace").read_text().splitlines()]
         self.assertEqual(sum(item.get("type") == "prompt" for item in trace), 1)
 
+    def test_task_contract_through_mcp_stdio(self):
+        from test_omo_chat import FAKE
+
+        binary = self.root / "omo"
+        binary.write_text("#!" + sys.executable + "\n" + FAKE)
+        binary.chmod(0o700)
+        home = self.root / "fixture-account"
+        settings = home / ".omo/agent/settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({"defaultProvider": "fixture", "defaultModel": "chat"}))
+        (home / "case").write_text("change")
+
+        gate = {**self.spec["gates"][0], "name": "restricted-input", "paths": ["input", "other"]}
+        self.spec.update(allow_native_engineering=True, allowed_paths=["input", "other"],
+                         conditional_gates=[gate], max_attempts=3)
+        profile = self.control / "jobs/test.json"
+        profile.write_text(json.dumps(self.spec))
+        task = {"goal": "Fixture goal", "criteria": ["Fixture criterion"], "allowed_paths": ["input"]}
+        args = {"project": "test", "task": task, "request_id": "structured", "workflow": "direct"}
+        messages = [{"method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+                    {"method": "tools/list"}]
+        for request in (dict(args, task=dict(task, allowed_paths=["outside"])), args, args,
+                        dict(args, task=dict(task, criteria=["Different criterion"]))):
+            messages.append({"method": "tools/call",
+                             "params": {"name": "omo_engineer", "arguments": request}})
+        data = "".join(json.dumps(dict(m, jsonrpc="2.0", id=i)) + "\n" for i, m in enumerate(messages))
+        proc = subprocess.run([sys.executable, "-I", str(ROOT / "harness/server.py"), str(self.control)],
+                              input=data, capture_output=True, text=True, check=True, timeout=15,
+                              env=dict(os.environ, HARNESS_OMO_HOME=str(home), HARNESS_OMO_BIN=str(binary)))
+        output = [json.loads(line)["result"] for line in proc.stdout.splitlines()]
+        schema = next(t["inputSchema"] for t in output[1]["tools"] if t["name"] == "omo_engineer")
+        self.assertEqual([t["type"] for t in schema["properties"]["task"]["anyOf"]], ["string", "object"])
+        denied, first, second, conflict = output[2:]
+        self.assertTrue(denied["isError"], denied)
+        self.assertIn("task_scope_exceeds_operator_profile", denied["content"][0]["text"])
+        self.assertTrue(conflict["isError"], conflict)
+        self.assertIn("request_id_contract_conflict", conflict["content"][0]["text"])
+        run = json.loads(first["content"][0]["text"])["run_id"]
+        self.assertEqual(json.loads(second["content"][0]["text"])["run_id"], run)
+        self.assertEqual([p.name for p in (self.control / "runs").iterdir() if p.is_dir()], [run])
+
+        result = self.wait(run)
+        self.assertEqual(result["status"], "accepted")
+        receipt = result["verification_receipt"]
+        contract = receipt["task_contract"]
+        self.assertEqual(contract["allowed_paths"], ["input"])
+        self.assertEqual(contract["criteria_count"], 1)
+        self.assertRegex(contract["sha256"], r"^[a-f0-9]{64}$")
+        self.assertEqual(contract["gates"], ["test"])
+        self.assertEqual(contract["conditional_gates"], [{"name": "restricted-input", "paths": ["input"]}])
+        self.assertEqual(contract["budget"], {"max_attempts": 1, "step_seconds": 15,
+                                              "total_seconds": 40, "max_cost_usd": None})
+        self.assertEqual([c["result"] for c in receipt["attempts"][0]["checks"]], ["pass"] * 3)
+        self.assertNotIn("Fixture criterion", json.dumps(result))
+        self.assertNotIn("Fixture goal", json.dumps(result))
+        prompts = [item["message"] for line in (home / "trace").read_text().splitlines()
+                   if (item := json.loads(line)).get("type") == "prompt"]
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("Fixture criterion", prompts[0])
+        self.assertEqual((self.root / "source/input").read_text(), "base")
+
+        # The mock now touches a file the operator permits but the task excludes.
+        self.spec["allowed_paths"].append("logic.py")
+        profile.write_text(json.dumps(self.spec))
+        (home / "case").write_text("conditional-logic")
+        with patch.dict(os.environ, HARNESS_OMO_HOME=str(home), HARNESS_OMO_BIN=str(binary)):
+            extra = server.call(self.control, "omo_engineer", dict(args, request_id="scope-execution"))
+        rejected = self.wait(extra["run_id"])["verification_receipt"]
+        self.assertIn("scope_violation", rejected["reason"])
+        self.assertIsNone(rejected["accepted_sha"])
+        self.assertFalse((self.root / "source/logic.py").exists())
+
+    def test_structured_task_rejects_untrusted_policy_and_ambiguous_criteria(self):
+        contract = {"goal": "Edit", "criteria": ["One"]}
+        for invalid in (dict(contract, gates=[]), dict(contract, max_attempts=1),
+                        dict(contract, criteria=[" "]), dict(contract, criteria=["One", "One"]),
+                        dict(contract, allowed_paths=None), dict(contract, allowed_paths=[])):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "invalid_task_contract"):
+                server.parse_task(invalid)
+
     def test_operator_profiles_require_their_own_gates_for_the_same_proposal(self):
         from test_omo_chat import FAKE
 

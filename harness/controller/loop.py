@@ -423,8 +423,19 @@ def _receipt(state, policy):
             attempt["rollback_reason"] = event["reason"]
             if event.get("feedback"):
                 attempt["check_feedback"] = event["feedback"]
-    return dict(version=1, decision=state["status"], reason=state["reason"], base_sha=state["base"],
-                accepted_sha=state["commit"], policy_sha256=state["policy"], attempts=list(attempts.values()))
+    result = dict(version=1, decision=state["status"], reason=state["reason"], base_sha=state["base"],
+                  accepted_sha=state["commit"], policy_sha256=state["policy"], attempts=list(attempts.values()))
+    if state.get("task_contract") is not None:
+        result["task_contract"] = {
+            **state["task_contract"], "allowed_paths": list(policy.allowed_paths),
+            "gates": [gate.name for gate in policy.gates],
+            "conditional_gates": [{"name": rule.gate.name, "paths": list(rule.paths)}
+                                  for rule in policy.conditional_gates],
+            "reviewer": policy.reviewer.name,
+            "budget": {"max_attempts": policy.max_attempts, "step_seconds": policy.step_seconds,
+                       "total_seconds": policy.total_seconds, "max_cost_usd": policy.max_cost_usd},
+        }
+    return result
 
 
 def _finish(folder, state, outcome, reason, *, policy=None):
@@ -435,7 +446,7 @@ def _finish(folder, state, outcome, reason, *, policy=None):
     return state
 
 
-def _run(repo, folder, p, lock, cancel_file):
+def _run(repo, folder, p, lock, cancel_file, contract):
     settings = dataclasses.asdict(p)
     # Preserve fingerprints of jobs provisioned before metered admission was added.
     if p.max_cost_usd is None:
@@ -455,10 +466,13 @@ def _run(repo, folder, p, lock, cancel_file):
                      worktree=None, commit=None, started=now, deadline=now+p.total_seconds,
                      usage=None, cost=None, metering=dict(dispatches=0, cost_reports=0,
                      observed_cost=None, observed_tokens={}, token_reports={}))
+        if contract is not None:
+            state["task_contract"] = contract
         _event(folder, state, "queued")
     else:
         state = status(folder)
-        if state["repo"] != str(repo) or state["policy"] != fingerprint or state.get("cancel_file") != cancel_file:
+        if (state["repo"] != str(repo) or state["policy"] != fingerprint or state.get("cancel_file") != cancel_file
+                or state.get("task_contract") != contract):
             raise ValueError("resume requires the original repository and policy")
         if state["status"] != "running":
             return state
@@ -556,7 +570,7 @@ def _run(repo, folder, p, lock, cancel_file):
     return _finish(folder, state, "exhausted", "attempt_budget/" + state["reason"], policy=p)
 
 
-def run(repo: Path, run_dir: Path, policy: Policy, *, cancel_file: Path | None = None):
+def run(repo: Path, run_dir: Path, policy: Policy, *, cancel_file: Path | None = None, contract: dict | None = None):
     """Start or resume. Supply a trusted repo root and a private directory outside it."""
     _validate(policy)
     repo, folder = Path(repo).resolve(strict=True), Path(run_dir).resolve()
@@ -567,7 +581,7 @@ def run(repo: Path, run_dir: Path, policy: Policy, *, cancel_file: Path | None =
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            return _run(repo, folder, policy, lock, str(Path(cancel_file).resolve()) if cancel_file else None)
+            return _run(repo, folder, policy, lock, str(Path(cancel_file).resolve()) if cancel_file else None, contract)
         except (BudgetExpired, CostStop, subprocess.SubprocessError) as exc:
             if not (folder / "state.json").exists():
                 raise
