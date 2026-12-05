@@ -9,7 +9,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from harness.controller.loop import Gate, Policy, Route, cancel, native_diagnostic, run, status
+from harness.controller.loop import ConditionalGate, Gate, Policy, Route, cancel, native_diagnostic, run, status
 from test_omo_chat import FAKE
 
 
@@ -97,6 +97,20 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(second["candidate_sha"], receipt["accepted_sha"])
         self.assertEqual(receipt["accepted_sha"], s["commit"])
         self.assertEqual(self.run_job(gates=(fail_once, same_name))["verification_receipt"], receipt)
+
+    def test_conditional_gate_also_runs_when_a_watched_file_is_renamed(self):
+        gate = ConditionalGate(Gate("no-risk-removal", python("assert __import__('pathlib').Path('value').exists()")),
+                               ("value",))
+        mover = Route("move", python("from pathlib import Path; Path('value').rename('other')"))
+        state = self.run_job(routes=(mover,), gates=(Gate("base", python("pass")),),
+                             allowed_paths=("value", "other"), conditional_gates=(gate,), max_attempts=1)
+        self.assertEqual(state["reason"], "attempt_budget/gate/no-risk-removal/exit_1")
+        self.assertIsNone(state["commit"])
+
+    def test_rejects_conditional_gate_outside_allowed_scope(self):
+        gate = ConditionalGate(Gate("strict", CHECK), ("unapproved",))
+        with self.assertRaisesRegex(ValueError, "conditional gate paths"):
+            self.run_job(conditional_gates=(gate,))
 
     def test_rejected_and_unstarted_checks_are_distinct(self):
         fail = Gate("review", python("exit(9)"))
