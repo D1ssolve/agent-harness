@@ -102,3 +102,98 @@ class EvaluationCorpusTests(unittest.TestCase):
                     del other["trials"][2]["verification_receipt"]["accepted_sha"]
                 with self.assertRaisesRegex(ValueError, message):
                     compare_reports(report, other, "A", "B")
+
+    def test_run_paired_alternates_order_and_rejects_duplicate_cases(self):
+        repo = Path(__file__).resolve().parents[1]
+        first, second = CASES[0], CASES[1]
+        result = subprocess.run(
+            [sys.executable, "-m", "harness.evaluation", "run-paired", "--case", second.id, "--case", first.id],
+            cwd=repo, text=True, capture_output=True, check=True, timeout=90,
+        )
+        output = json.loads(result.stdout)
+        self.assertTrue(output["controls_passed"])
+        self.assertEqual(output["execution_order"], [{"case": first.id, "order": ["wrong", "reference"]},
+                                                     {"case": second.id, "order": ["reference", "wrong"]}])
+        report = output["report"]
+        self.assertFalse(report["model_used"])
+        self.assertTrue(report["source_repos_unchanged"])
+        self.assertEqual([(row["case"], row["configuration"]) for row in report["trials"]],
+                         [(first.id, "wrong"), (first.id, "reference"),
+                          (second.id, "reference"), (second.id, "wrong")])
+        for case in (first, second):
+            rows = {row["configuration"]: row for row in report["trials"] if row["case"] == case.id}
+            wrong, right = rows["wrong"]["verification_receipt"], rows["reference"]["verification_receipt"]
+            self.assertEqual({row["fixture_sha256"] for row in rows.values()}, {fingerprint(case)})
+            self.assertEqual(wrong["base_sha"], right["base_sha"])
+            self.assertEqual((wrong["decision"], right["decision"]), ("exhausted", "accepted"))
+            self.assertIsNone(wrong["accepted_sha"])
+            self.assertEqual(right["accepted_sha"], right["attempts"][-1]["candidate_sha"])
+        comparison = output["comparison"]
+        self.assertEqual((comparison["paired_cases"], comparison["left"]["accepted"],
+                          comparison["right"]["accepted"]), (2, 0, 2))
+        self.assertEqual({(pair["left"]["decision"], pair["right"]["decision"]) for pair in comparison["pairs"]},
+                         {("exhausted", "accepted")})
+        self.assertEqual(set(comparison["paired_usage_observations"].values()), {0})
+        self.assertEqual(set(comparison["usage_delta_right_minus_left"].values()), {None})
+
+        duplicate = subprocess.run(
+            [sys.executable, "-m", "harness.evaluation", "run-paired", "--case", first.id, "--case", first.id],
+            cwd=repo, text=True, capture_output=True, timeout=30,
+        )
+        self.assertEqual(duplicate.returncode, 2)
+        self.assertEqual(duplicate.stdout, "")
+        self.assertIn("duplicate", duplicate.stderr)
+
+    def test_paired_usage_compares_only_fields_both_sides_report(self):
+        fields = ("input", "output", "cacheRead", "cacheWrite", "total")
+
+        def row(case, name, usage="absent"):
+            trial = {"case": case, "fixture_sha256": "a" * 64, "configuration": name,
+                     "elapsed_seconds": 1, "attempts": 1, "interventions": 0, "cost": None,
+                     "decision": "exhausted", "terminal_stage": "held-out", "verification_receipt": {
+                         "base_sha": "b" * 40, "decision": "exhausted", "accepted_sha": None}}
+            if usage != "absent":
+                trial["usage"] = usage
+            return trial
+
+        def report(trials):
+            return {"version": 1, "mode": "offline-controls", "model_used": False,
+                    "budget": {"max_attempts": 1}, "reviewer": "fixture-review", "trials": trials}
+
+        legacy = compare_reports(report([row("alpha", "A"), row("alpha", "B", None)]),
+                                 report([row("alpha", "A"), row("alpha", "B", None)]), "A", "B")
+        self.assertEqual(legacy["paired_usage_observations"], dict.fromkeys(fields, 0))
+        self.assertEqual(legacy["usage_delta_right_minus_left"], dict.fromkeys(fields))
+        self.assertEqual(legacy["left"]["usage_on_paired_observations"], dict.fromkeys(fields))
+        self.assertEqual((legacy["pairs"][0]["left"]["usage"], legacy["pairs"][0]["right"]["usage"]), (None, None))
+        self.assertEqual((legacy["paired_cases"], legacy["paired_cost_observations"],
+                          legacy["cost_delta_right_minus_left"]), (1, 0, None))
+
+        trials = [row("alpha", "A"), row("alpha", "B", {"input": 5, "total": 7}),
+                  row("beta", "A", {"input": 10, "output": 0, "total": 12, "extra": "x"}),
+                  row("beta", "B", {"input": 4, "output": 0, "cacheRead": 3, "total": 9, "note": True}),
+                  row("gamma", "A", {"input": 0, "total": 0}), row("gamma", "B", {"input": 2, "output": 1})]
+        comparison = compare_reports(report(trials), report(trials), "A", "B")
+        self.assertEqual(comparison["paired_usage_observations"],
+                         {"input": 2, "output": 1, "cacheRead": 0, "cacheWrite": 0, "total": 1})
+        self.assertEqual(comparison["usage_delta_right_minus_left"],
+                         {"input": -4, "output": 0, "cacheRead": None, "cacheWrite": None, "total": -3})
+        self.assertEqual(comparison["left"]["usage_on_paired_observations"],
+                         {"input": 10, "output": 0, "cacheRead": None, "cacheWrite": None, "total": 12})
+        self.assertEqual(comparison["right"]["usage_on_paired_observations"],
+                         {"input": 6, "output": 0, "cacheRead": None, "cacheWrite": None, "total": 9})
+        alpha, beta, gamma = comparison["pairs"]
+        self.assertEqual(alpha["usage_delta_right_minus_left"], dict.fromkeys(fields))
+        self.assertIsNone(alpha["left"]["usage"])
+        self.assertEqual(beta["left"]["usage"],
+                         {"input": 10, "output": 0, "cacheRead": None, "cacheWrite": None, "total": 12})
+        self.assertEqual(gamma["usage_delta_right_minus_left"],
+                         {"input": 2, "output": None, "cacheRead": None, "cacheWrite": None, "total": None})
+
+        for bad in (True, -1, 1.5, "3", 2**63, [1]):
+            with self.subTest(bad=bad):
+                usage = bad if isinstance(bad, list) else {"input": bad}
+                malformed = deepcopy(trials)
+                malformed[1]["usage"] = usage
+                with self.assertRaisesRegex(ValueError, "usage"):
+                    compare_reports(report(trials), report(malformed), "A", "B")

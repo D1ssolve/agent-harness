@@ -11,6 +11,7 @@ from harness.controller import loop
 
 from . import corpus
 from .cases import Case
+from .paired import compare_reports
 
 
 # All subprocess programs and candidate contents are checked-in fixtures, not user/model output.
@@ -47,7 +48,7 @@ def _terminal_stage(receipt):
                  if entry["result"] not in ("not_run", "not_applicable")), "candidate")
 
 
-def _run_case(case: Case, root: Path):
+def _run_case(case: Case, root: Path, order=_VARIANTS):
     repo = root / "source"
     corpus.export_case(case, repo)
     (root / "home").mkdir()
@@ -68,9 +69,10 @@ def _run_case(case: Case, root: Path):
     reviewer = loop.Gate(_STAND_IN, (sys.executable, "-I", "-c",
                          "from pathlib import Path; compile(Path('solution.py').read_bytes(), 'solution.py', 'exec')"))
 
+    candidates = dict(zip(_VARIANTS, (case.buggy + "\n# unchanged behavior", case.reference)))
     rows = []
-    for label, candidate in zip(_VARIANTS, (case.buggy + "\n# unchanged behavior", case.reference)):
-        content = candidate + "\n"
+    for label in order:
+        content = candidates[label] + "\n"
         edit = "from pathlib import Path; Path('solution.py').write_text(" + repr(content) + ", encoding='utf-8')"
         policy = loop.Policy((loop.Route(label, (sys.executable, "-I", "-c", edit)),),
                              (visible, held_out), reviewer, ("solution.py",), **_BUDGET)
@@ -98,15 +100,29 @@ def _run_case(case: Case, root: Path):
 
 
 def compare(cases: list[Case]) -> dict:
+    return _report(cases, [_VARIANTS] * len(cases))
+
+
+def run_paired(cases: list[Case]) -> dict:
+    """Run both controls once per case, alternating AB/BA by the given (canonical) case order."""
+    orders = [_VARIANTS if index % 2 == 0 else _VARIANTS[::-1] for index in range(len(cases))]
+    report = _report(cases, orders)
+    return {"version": 1, "mode": "paired-offline-controls",
+            "execution_order": [{"case": case.id, "order": list(order)} for case, order in zip(cases, orders)],
+            "controls_passed": report["controls_passed"], "report": report,
+            "comparison": compare_reports(report, report, *_VARIANTS)}
+
+
+def _report(cases: list[Case], orders) -> dict:
     if not cases:
         raise ValueError("select at least one case")
     trials = []
     intact = True
     with tempfile.TemporaryDirectory(prefix="harness-eval-") as tmp:
-        for case in cases:
+        for case, order in zip(cases, orders):
             root = Path(tmp).resolve() / case.id
             root.mkdir()
-            rows, unchanged = _run_case(case, root)
+            rows, unchanged = _run_case(case, root, order)
             intact = intact and unchanged
             trials.extend(rows)
 
