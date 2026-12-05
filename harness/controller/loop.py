@@ -53,6 +53,7 @@ class Policy:
     conditional_gates: tuple[ConditionalGate, ...] = ()
     isolation: str = "none"
     runtimes: tuple[str, ...] = ()
+    native_proposal_only: bool = False
 
 
 def _literal_path(path):
@@ -74,6 +75,8 @@ def _validate(p: Policy):
     ):
         raise ValueError("invalid cost budget")
     isolation.check_mode(p.isolation, p.runtimes)
+    if type(p.native_proposal_only) is not bool or (p.native_proposal_only and p.isolation != "bwrap"):
+        raise ValueError("native proposal mode requires bwrap isolation")
     for path in p.allowed_paths:
         if not _literal_path(path):
             raise ValueError("allowed_paths must contain literal relative filenames")
@@ -238,6 +241,87 @@ def review_location(git, base, detail):
     return detail["line"] <= text.count(b"\n") + (bool(text) and not text.endswith(b"\n"))
 
 
+REVIEW_DIFF_BYTES = 128000
+PROPOSAL_FILE_BYTES = 64 * 1024
+PROPOSAL_TOTAL_BYTES = 256 * 1024
+PROPOSAL_RESPONSE_BYTES = 1024 * 1024
+
+
+def _unique_keys(pairs):
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError("duplicate key")
+    return dict(pairs)
+
+
+def proposal_replacements(text, base):
+    """Validate a model proposal: exactly one JSON object mapping changed base files to complete UTF-8 text.
+
+    Keys must be a nonempty subset of base. There is no way to create, delete or change a file mode.
+    """
+    if not isinstance(text, str) or len(text.encode("utf-8", "surrogatepass")) > PROPOSAL_RESPONSE_BYTES:
+        raise ValueError("proposal_too_large")
+    try:
+        value = json.loads(text, object_pairs_hook=_unique_keys)
+    except (ValueError, RecursionError):
+        raise ValueError("proposal_malformed") from None
+    if not isinstance(value, dict) or not value:
+        raise ValueError("proposal_malformed")
+    if not set(value).issubset(base):
+        raise ValueError("proposal_out_of_scope")
+    total = 0
+    for path, content in value.items():
+        if not isinstance(content, str):
+            raise ValueError("proposal_malformed")
+        try:
+            size = len(content.encode("utf-8"))
+        except UnicodeEncodeError:
+            raise ValueError("proposal_malformed") from None
+        total += size
+        if size > PROPOSAL_FILE_BYTES or total > PROPOSAL_TOTAL_BYTES:
+            raise ValueError("proposal_too_large")
+        if content == base[path]:
+            raise ValueError("proposal_no_op")
+    return value
+
+
+def _proposal_context(folder, base, paths):
+    """Read each allowlisted path as an exact regular UTF-8 blob of the pinned base commit."""
+    clone, files, total = folder / "clone", {}, 0
+    for path in paths:
+        meta, _, name = _git(folder, clone, "ls-tree", "-z", "--full-tree", base, "--", path).partition(b"\t")
+        fields = meta.split()
+        # Symlinks (120000), submodules (160000), trees and missing paths are refused.
+        if (name != os.fsencode(path) + b"\0" or len(fields) != 3
+                or fields[0] not in (b"100644", b"100755") or fields[1] != b"blob"):
+            raise ValueError("unsupported_base_file")
+        size = int(_git(folder, clone, "cat-file", "-s", fields[2].decode()))
+        total += size
+        if size > PROPOSAL_FILE_BYTES or total > PROPOSAL_TOTAL_BYTES:
+            raise ValueError("base_file_too_large")
+        try:
+            files[path] = _git(folder, clone, "cat-file", "blob", fields[2].decode()).decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("base_file_not_utf8") from None
+    return files
+
+
+def _apply_proposal(tree, raw, context):
+    """Write validated full-file replacements into the controller's attempt worktree. Never execute them."""
+    if raw is None:
+        return "proposal_missing"
+    try:
+        replacements = proposal_replacements(raw.decode("utf-8"), context)
+    except ValueError:
+        return "proposal_rejected"
+    targets = [tree / path for path in replacements]
+    if not all(stat.S_ISREG(os.lstat(target).st_mode) for target in targets):
+        return "unsupported_file_type"
+    for target, text in zip(targets, replacements.values()):
+        with os.fdopen(os.open(target, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW), "wb") as out:
+            out.write(text.encode("utf-8"))
+    return "pass"
+
+
 def _stop_reason(state):
     # A persisted native result also fences resume if the controller died before rollback.
     events = [e for e in state["events"] if e["attempt"] == state["attempt"]]
@@ -285,17 +369,23 @@ def native_diagnostic(value):
 
 
 
-def _metrics(path):
+def _read_bounded(path, limit):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                return {}
-            raw = stream.read(8193)
-        if len(raw) > 8192:
-            return {}
-        data = json.loads(raw)
-    except (OSError, ValueError, RecursionError):
+                return None
+            raw = stream.read(limit + 1)
+    except OSError:
+        return None
+    return raw if len(raw) <= limit else None
+
+
+def _metrics(path):
+    raw = _read_bounded(path, 8192)
+    try:
+        data = json.loads(raw) if raw is not None else None
+    except (ValueError, RecursionError):
         return {}
     if not isinstance(data, dict):
         return {}
@@ -337,7 +427,37 @@ def _account(state, metrics):
                       if m["token_reports"][k] == m["dispatches"]} or None
 
 
-def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_env=None, candidate=None):
+_ADAPTER = Path(__file__).resolve().with_name("native_task.py")
+_ADAPTER_ROUTES = {"executor": "omo-native-direct", "review": "omo-diff-review"}
+
+
+def _native_adapter(folder, cmd, role):
+    """Exact identity of this run's controller-owned adapter in its role; never a name or prefix alone."""
+    return (cmd.name == _ADAPTER_ROUTES.get(role) and tuple(cmd.argv) ==
+            (sys.executable, "-I", str(_ADAPTER), str(folder.parent / "native-task.json")))
+
+
+def _proposal_setup(folder, state, p):
+    """Recognize this run's proposal adapter and read the approved base files before any dispatch."""
+    raw = _read_bounded(folder.parent / "native-task.json", 1024 * 1024)
+    try:
+        spec = json.loads(raw) if raw is not None else None
+    except (ValueError, RecursionError):
+        spec = None
+    if (not isinstance(spec, dict) or spec.get("proposal_only") is not True or spec.get("workflow") != "direct"
+            or spec.get("interactive") or "worktree_binding" in spec or spec.get("files") != list(p.allowed_paths)
+            or not all(_native_adapter(folder, route, "executor") for route in p.routes)):
+        raise ValueError("native_adapter_mismatch")
+    context = _proposal_context(folder, state["base"], p.allowed_paths)
+    return {"context": context, "payload": json.dumps(context, ensure_ascii=False).encode(),
+            "reviewer_outside": _native_adapter(folder, p.reviewer, "review")}
+
+
+def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_env=None, candidate=None, native=None):
+    """Run one step. native, only for the exact adapter, runs it unconfined in a private empty cwd
+    with controller-written inputs ({env: (filename, bytes)}) and an optional bounded output file."""
+    if native is not None and not _native_adapter(folder, cmd, role):
+        raise ValueError("native_adapter_mismatch")
     if _cancelled(folder, state):
         return "cancelled"
     if time.time() >= state["deadline"]:
@@ -353,7 +473,8 @@ def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_e
         private = Path(sandbox)
         (private / "home").mkdir(mode=0o700)
         (private / "tmp").mkdir(mode=0o700)
-        inside = Path(isolation.STEP) if jail else private
+        confined = jail is not None and native is None
+        inside = Path(isolation.STEP) if confined else private
         env = _env(inside)
         if extra_env:
             env.update(extra_env)
@@ -372,14 +493,24 @@ def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_e
         metrics_path = private / "metrics.json"
         if metered:
             env["HARNESS_METRICS_FILE"] = str(inside / metrics_path.name)
-        argv = isolation.command(*jail, cmd.argv, cwd, private) if jail else cmd.argv
-        spec = dict(argv=argv, env=env, cwd=str(cwd), markers=list(map(str, _markers(folder, state))),
+        if native is not None:
+            for variable, (filename, data) in native.get("inputs", {}).items():
+                (private / filename).write_bytes(data)
+                env[variable] = str(private / filename)
+            if "output" in native:
+                env[native["output"][0]] = str(private / native["output"][1])
+        argv = isolation.command(*jail, cmd.argv, cwd, private) if confined else cmd.argv
+        spec = dict(argv=argv, env=env, cwd=str(private if native is not None else cwd),
+                    markers=list(map(str, _markers(folder, state))),
                     deadline=deadline)
         result = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "_supervise"],
                                 input=json.dumps(spec), capture_output=True, text=True,
                                 pass_fds=(lock,), env=_env(folder))
         verdict = result.stdout.strip() if result.returncode == 0 else "launch_error"
         metrics = _metrics(metrics_path) if metered else {}
+        if native is not None and "output" in native:
+            native["result"] = (_read_bounded(private / native["output"][1], PROPOSAL_RESPONSE_BYTES)
+                                if verdict == "pass" else None)
         if verdict == "pass":
             metrics.pop("native_diagnostic", None)
     if metered:
@@ -492,6 +623,8 @@ def _receipt(state, policy):
                   accepted_sha=state["commit"], policy_sha256=state["policy"], attempts=list(attempts.values()))
     if policy.isolation != "none":
         result["isolation"] = policy.isolation
+    if policy.native_proposal_only:
+        result["native_proposal_only"] = True
     if state.get("task_contract") is not None:
         result["task_contract"] = {
             **state["task_contract"], "allowed_paths": list(policy.allowed_paths),
@@ -523,6 +656,8 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
         settings.pop("max_cost_usd")
     if not p.conditional_gates:
         settings.pop("conditional_gates")  # Preserve original provisioned policy fingerprints.
+    if not p.native_proposal_only:
+        settings.pop("native_proposal_only")
     fingerprint = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
     state_file = folder / "state.json"
     clone = folder / "clone"
@@ -575,6 +710,13 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
             _git(folder, folder, "clone", "--no-local", "--no-checkout", repo, temporary)
             _git(folder, temporary, "remote", "remove", "origin")
             temporary.rename(clone)
+    proposal = None
+    if p.native_proposal_only:
+        try:
+            # Confinement was located above; refuse here before any context reaches a model.
+            proposal = _proposal_setup(folder, state, p)
+        except ValueError as exc:
+            return _finish(folder, state, "failed", "native_proposal/" + str(exc), policy=p)
 
     while state["attempt"] < p.max_attempts:
         if _cancelled(folder, state):
@@ -589,7 +731,14 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
         tree = _tree(folder, state, f"attempt-{state['attempt']}", state["base"])
         route = p.routes[index]
         feedback = None
-        verdict = _execute(folder, lock, state, route, tree, "executor", p.step_seconds, jail=jail)
+        native = None
+        if proposal:
+            native = {"inputs": {"HARNESS_PROPOSAL_CONTEXT": ("context.json", proposal["payload"])},
+                      "output": ("HARNESS_PROPOSAL_FILE", "proposal.json")}
+        verdict = _execute(folder, lock, state, route, tree, "executor", p.step_seconds, jail=jail, native=native)
+        if verdict == "pass" and proposal:
+            # The controller, not the model, writes validated text into its own disposable worktree.
+            verdict = _apply_proposal(tree, native.get("result"), proposal["context"])
         if verdict == "pass":
             commit, verdict = _candidate(folder, tree, state, p.allowed_paths)
         if verdict == "pass":
@@ -613,10 +762,19 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
                     continue
                 if role == "review":
                     _admit(state, p.max_cost_usd)
-                inspect = _tree(folder, state, f"check-{state['attempt']}-{i}", commit)
+                inspect = native = extra = None
+                if role == "review" and proposal and proposal["reviewer_outside"]:
+                    # The controller's no-tool reviewer gets bounded controller evidence, never a checkout.
+                    diff = _git(folder, clone, "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+                                state["base"], commit, "--", *p.allowed_paths)
+                    native = {"inputs": {"HARNESS_REVIEW_DIFF": ("candidate.diff", diff[:REVIEW_DIFF_BYTES + 1])}}
+                    extra = {"HARNESS_CANDIDATE": commit}
+                else:
+                    inspect = _tree(folder, state, f"check-{state['attempt']}-{i}", commit)
                 verdict = _execute(folder, lock, state, check, inspect, role, p.step_seconds,
-                                   jail=jail, candidate=commit)
-                _git(folder, clone, "worktree", "remove", "--force", inspect)
+                                   jail=jail, extra_env=extra, candidate=commit, native=native)
+                if inspect is not None:
+                    _git(folder, clone, "worktree", "remove", "--force", inspect)
                 if verdict != "pass":
                     event = state["events"][-1]
                     feedback = check_feedback(dict(stage=role, check=check.name, result=verdict,

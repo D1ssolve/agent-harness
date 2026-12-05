@@ -1,0 +1,383 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from harness import server
+from harness.controller import loop, native_task
+
+ADAPTER = str(Path(native_task.__file__).resolve())
+BWRAP = sys.platform.startswith("linux") and shutil.which("bwrap") is not None
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false",
+                           *args], cwd=cwd, check=True, capture_output=True).stdout
+
+
+class Temp(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+
+class ProposalReplacements(unittest.TestCase):
+    base = {"app.py": "VALUE = 1\n", "notes.txt": "keep\n"}
+
+    def check(self, text, code):
+        with self.assertRaises(ValueError) as caught:
+            loop.proposal_replacements(text, self.base)
+        self.assertEqual(str(caught.exception), code)
+
+    def test_accepts_subset_of_changed_files(self):
+        self.assertEqual(loop.proposal_replacements(' {"app.py": "VALUE = 2\\n"}\n', self.base),
+                         {"app.py": "VALUE = 2\n"})
+
+    def test_rejects_unexpected_files(self):
+        for key in ("secret.txt", "link.py", "./app.py", "APP.PY", "new.py"):
+            with self.subTest(key=key):
+                self.check(json.dumps({key: "x"}), "proposal_out_of_scope")
+
+    def test_rejects_malformed(self):
+        for text in ('```json\n{"app.py": "x"}\n```', "[]", "{}", '"app.py"', '{"app.py": null}',
+                     '{"app.py": 2}', '{"app.py": {"text": "x"}}', '{"app.py": "x", "app.py": "y"}',
+                     '{"app.py": "x"} trailing', '{"app.py": "\\ud800"}'):
+            with self.subTest(text=text):
+                self.check(text, "proposal_malformed")
+
+    def test_rejects_oversized(self):
+        self.check(json.dumps({"app.py": "x" * (loop.PROPOSAL_FILE_BYTES + 1)}), "proposal_too_large")
+        self.check(" " * (loop.PROPOSAL_RESPONSE_BYTES + 1), "proposal_too_large")
+
+    def test_rejects_no_op(self):
+        self.check(json.dumps({"app.py": "VALUE = 2\n", "notes.txt": "keep\n"}), "proposal_no_op")
+
+
+class ProposalContext(Temp):
+    def setUp(self):
+        super().setUp()
+        clone = self.root / "clone"
+        clone.mkdir()
+        git(clone, "init", "-q")
+        (clone / "app.py").write_text("VALUE = 1\n")
+        (clone / "big.txt").write_bytes(b"x" * (loop.PROPOSAL_FILE_BYTES + 1))
+        (clone / "binary.dat").write_bytes(b"\xff\xfe")
+        os.symlink("app.py", clone / "link.py")
+        (clone / "dir").mkdir()
+        (clone / "dir" / "inner.txt").write_text("inner\n")
+        git(clone, "add", "-A")
+        git(clone, "update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",sub")
+        git(clone, "commit", "-qm", "base")
+        (clone / "app.py").write_text("live edit is not base\n")
+        self.base = git(clone, "rev-parse", "HEAD").decode().strip()
+
+    def test_reads_exact_pinned_blobs(self):
+        self.assertEqual(loop._proposal_context(self.root, self.base, ("app.py", "dir/inner.txt")),
+                         {"app.py": "VALUE = 1\n", "dir/inner.txt": "inner\n"})
+
+    def test_refuses_unsafe_paths(self):
+        for path, code in (("link.py", "unsupported_base_file"), ("sub", "unsupported_base_file"),
+                           ("dir", "unsupported_base_file"), ("missing.py", "unsupported_base_file"),
+                           ("big.txt", "base_file_too_large"), ("binary.dat", "base_file_not_utf8")):
+            with self.subTest(path=path), self.assertRaises(ValueError) as caught:
+                loop._proposal_context(self.root, self.base, ("app.py", path))
+            self.assertEqual(str(caught.exception), code)
+
+
+class ApplyProposal(Temp):
+    def test_writes_only_validated_replacements(self):
+        (self.root / "app.py").write_text("VALUE = 1\n")
+        context = {"app.py": "VALUE = 1\n"}
+        self.assertEqual(loop._apply_proposal(self.root, None, context), "proposal_missing")
+        self.assertEqual(loop._apply_proposal(self.root, b'{"other": "x"}', context), "proposal_rejected")
+        # An approved change must not partially apply when a second path is outside scope.
+        mixed = b'{"app.py": "VALUE = 2", "other": "x"}'
+        self.assertEqual(loop._apply_proposal(self.root, mixed, context), "proposal_rejected")
+        self.assertFalse((self.root / "other").exists())
+        self.assertEqual((self.root / "app.py").read_text(), "VALUE = 1\n")
+        self.assertEqual(loop._apply_proposal(self.root, b'{"app.py": "VALUE = 2\\n"}', context), "pass")
+        self.assertEqual((self.root / "app.py").read_text(), "VALUE = 2\n")
+
+    def test_refuses_symlink_target(self):
+        (self.root / "real.py").write_text("VALUE = 1\n")
+        os.symlink("real.py", self.root / "app.py")
+        self.assertEqual(loop._apply_proposal(self.root, b'{"app.py": "x"}', {"app.py": "VALUE = 1\n"}),
+                         "unsupported_file_type")
+        self.assertEqual((self.root / "real.py").read_text(), "VALUE = 1\n")
+
+
+class WrappingDecision(Temp):
+    def test_only_exact_adapter_in_matching_role_runs_unconfined(self):
+        run = self.root / "job" / "run"
+        argv = (sys.executable, "-I", ADAPTER, str(run.parent / "native-task.json"))
+        self.assertTrue(loop._native_adapter(run, loop.Route("omo-native-direct", argv), "executor"))
+        self.assertTrue(loop._native_adapter(run, loop.Gate("omo-diff-review", argv), "review"))
+        for cmd, role in ((loop.Route("omo-native-direct", argv), "review"),
+                          (loop.Gate("omo-diff-review", argv), "executor"),
+                          (loop.Gate("omo-native-direct", argv), "gate"),
+                          (loop.Route("omo-native-goal", argv), "executor"),
+                          (loop.Route("omo-native-direct", argv + ("--extra",)), "executor"),
+                          (loop.Route("omo-native-direct", argv[:3] + (str(self.root / "native-task.json"),)), "executor"),
+                          (loop.Route("omo-native-direct", ("/bin/sh", "-c", " ".join(argv))), "executor"),
+                          (loop.Route("omo-native-direct", ("/usr/bin/python3", *argv[1:])), "executor")):
+            with self.subTest(cmd=cmd, role=role):
+                self.assertFalse(loop._native_adapter(run, cmd, role))
+
+    def test_execute_refuses_unconfined_non_adapter_before_dispatch(self):
+        gate = loop.Gate("unit", (sys.executable, "-c", "pass"))
+        with self.assertRaises(ValueError):
+            loop._execute(self.root / "run", None, {}, gate, self.root, "gate", 1, native={})
+
+    def test_policy_requires_bwrap_and_boolean(self):
+        policy = dict(routes=(loop.Route("r", ("/bin/true",)),), gates=(loop.Gate("g", ("/bin/true",)),),
+                      reviewer=loop.Gate("v", ("/bin/true",)), allowed_paths=("app.py",))
+        for value in (True, "yes", 1):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                loop._validate(loop.Policy(**policy, native_proposal_only=value))
+        loop._validate(loop.Policy(**policy))
+
+
+class NativeAdapter(Temp):
+    def setUp(self):
+        super().setUp()
+        self.context = {"app.py": "VALUE = 1\n", "notes.txt": "keep\n"}
+        (self.root / "context.json").write_text(json.dumps(self.context))
+        self.spec = {"project": "base", "task": "Set VALUE to 2.", "files": ["app.py", "notes.txt"],
+                     "workflow": "direct", "plan": None, "tools": [], "home": str(self.root),
+                     "binary": "/fake/omo", "proposal_only": True}
+        self.env = {"HARNESS_ROLE": "executor", "HARNESS_PROPOSAL_CONTEXT": str(self.root / "context.json"),
+                    "HARNESS_PROPOSAL_FILE": str(self.root / "proposal.json"), "HARNESS_BASE": "0" * 40}
+        self.calls = []
+        self.reply = json.dumps({"app.py": "VALUE = 2\n"})
+
+    def model(self, prompt, **kwargs):
+        self.calls.append((prompt, kwargs))
+        return self.reply
+
+    def run_adapter(self, spec=None, env=None):
+        with mock.patch.dict(os.environ, env or self.env), mock.patch.object(native_task, "ask", self.model):
+            return native_task.run(spec or self.spec)
+
+    def test_success_uses_only_approved_context_without_engineering(self):
+        self.assertEqual(self.run_adapter(), 0)
+        self.assertEqual(json.loads((self.root / "proposal.json").read_text()), {"app.py": "VALUE = 2\n"})
+        [(prompt, kwargs)] = self.calls
+        request = json.loads(prompt)
+        self.assertEqual(request["files"], self.context)
+        self.assertEqual(set(request["response_schema"]["properties"]), set(self.context))
+        self.assertNotIn("writable_files", request)
+        self.assertFalse(kwargs.get("engineering", False))
+        self.assertTrue({"workflow", "tool_names", "channel", "plan"}.isdisjoint(kwargs))
+
+    def test_rejected_replies_write_nothing(self):
+        for reply in ('{"secret.txt": "x"}', "not json", json.dumps({"app.py": "VALUE = 1\n"}),
+                      json.dumps({"app.py": "x" * (loop.PROPOSAL_FILE_BYTES + 1)}), '{"link.py": "app.py"}'):
+            with self.subTest(reply=reply):
+                self.reply = reply
+                self.assertEqual(self.run_adapter(), 28)
+                self.assertFalse((self.root / "proposal.json").exists())
+
+    def test_no_model_call_without_controller_context_or_role(self):
+        missing = {**self.env, "HARNESS_PROPOSAL_CONTEXT": ""}
+        self.assertEqual(self.run_adapter(env=missing), 28)
+        self.assertEqual(self.run_adapter(env={**self.env, "HARNESS_ROLE": "gate"}), 28)
+        self.assertEqual(self.run_adapter(env={**self.env, "HARNESS_ROLE": "review"}), 28)
+        self.assertEqual(self.calls, [])
+
+    def test_legacy_spec_keeps_engineering_turn(self):
+        legacy = {key: value for key, value in self.spec.items() if key != "proposal_only"}
+        self.reply = "done"
+        self.assertEqual(self.run_adapter(spec=legacy, env={"HARNESS_ROLE": "executor"}), 0)
+        [(prompt, kwargs)] = self.calls
+        self.assertTrue(kwargs["engineering"])
+        self.assertIn("writable_files", json.loads(prompt))
+
+
+class ServerModes(Temp):
+    def setUp(self):
+        super().setUp()
+        launch = mock.patch.object(server, "launch")
+        self.launch = launch.start()
+        self.addCleanup(launch.stop)
+        env = mock.patch.dict(os.environ, HARNESS_OMO_HOME=str(self.root), HARNESS_OMO_BIN="/fake/omo")
+        env.start()
+        self.addCleanup(env.stop)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+
+    def provision(self, **changes):
+        control = Path(tempfile.mkdtemp(dir=self.root)).resolve()
+        (control / "jobs").mkdir()
+        job = {"repo": str(self.repo), "routes": [{"name": "operator", "argv": ["/bin/true"]}],
+               "gates": [{"name": "unit", "argv": ["/bin/true"]}],
+               "reviewer": {"name": "operator-review", "argv": ["/bin/true"]},
+               "allowed_paths": ["app.py"], "max_attempts": 1, "step_seconds": 60, "total_seconds": 300,
+               "allow_native_engineering": True, "native_baseline_task": "Set VALUE to 2.",
+               "isolation": "bwrap", "native_proposal_only": True}
+        job.update(changes)
+        (control / "jobs" / "base.json").write_text(json.dumps({k: v for k, v in job.items() if v is not None}))
+        return control
+
+    def rejected(self, control, *args, **kwargs):
+        with self.assertRaises(ValueError) as caught:
+            server.start_job(control, {"job": "base", "request_id": "r1"}, *args, **kwargs)
+        self.launch.assert_not_called()
+        self.assertFalse((control / "runs").exists() and any((control / "runs").iterdir()))
+        return str(caught.exception)
+
+    def test_proposal_without_bwrap_is_rejected_before_dispatch(self):
+        self.rejected(self.provision(isolation=None))
+        self.rejected(self.provision(native_proposal_only="yes", isolation=None))
+
+    def test_legacy_baseline_is_unchanged(self):
+        folder = server.start_job(self.provision(isolation=None, native_proposal_only=None), {"job": "base"})
+        spec = json.loads((folder / "native-task.json").read_text())
+        job = json.loads((folder / "job.json").read_text())
+        self.assertNotIn("proposal_only", spec)
+        self.assertNotIn("native_proposal_only", job)
+        self.assertFalse(server.policy(job).native_proposal_only)
+
+    @unittest.skipUnless(BWRAP, "bwrap policy validation needs Linux with bwrap")
+    def test_incompatible_modes_are_rejected(self):
+        self.assertEqual(self.rejected(self.provision(), "Interactive task"), "native_proposal_unsupported")
+        self.assertEqual(self.rejected(self.provision(native_baseline_task=None)), "native_proposal_unsupported")
+        self.assertEqual(self.rejected(self.provision(native_proposal_only=None)),
+                         "isolation_excludes_native_engineering")
+
+    @unittest.skipUnless(BWRAP, "bwrap policy validation needs Linux with bwrap")
+    def test_supported_baseline_binds_exact_adapter(self):
+        folder = server.start_job(self.provision(), {"job": "base"})
+        self.launch.assert_called_once()
+        spec = json.loads((folder / "native-task.json").read_text())
+        policy = server.policy(json.loads((folder / "job.json").read_text()))
+        self.assertIs(spec["proposal_only"], True)
+        self.assertEqual(spec["workflow"], "direct")
+        run = (folder / "run").resolve()
+        self.assertTrue(all(loop._native_adapter(run, route, "executor") for route in policy.routes))
+        self.assertTrue(loop._native_adapter(run, policy.reviewer, "review"))
+        self.assertFalse(any(loop._native_adapter(run, gate, "gate") for gate in policy.gates))
+
+
+
+class ProposalPipeline(Temp):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        (self.repo / "app.py").write_text("VALUE = 1\n")
+        (self.repo / "unrelated.txt").write_text("not-model-context")
+        git(self.repo, "init", "-q")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "base")
+        self.secret = self.root / "host-only"
+        self.secret.write_text("not-for-gate")
+        self.trace = self.root / "provider-calls"
+        self.home = self.root / "account"
+        settings = self.home / ".omo" / "agent" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({"defaultProvider": "fixture", "defaultModel": "chat"}))
+        self.binary = self.root / "fake-omo"
+        self.binary.write_text("#!" + sys.executable + "\n" + r'''
+import json, os, sys
+from pathlib import Path
+assert not list(Path.cwd().iterdir()), "provider must start in an empty directory"
+assert {"--no-tools","--no-context-files","--no-extensions","--no-nested-agents"} <= set(sys.argv)
+assert "--provider" not in sys.argv and "--model" not in sys.argv
+trace = Path(os.environ["HOME"]).parent / "provider-calls"
+def emit(value):
+    print(json.dumps(value), flush=True)
+for line in sys.stdin:
+    cmd = json.loads(line)
+    kind = cmd["type"]
+    data = {}
+    if kind == "get_protocol_info":
+        data = {"mode":"classic","protocolVersion":1}
+    elif kind == "get_state":
+        data = {"model":{"provider":"fixture","id":"chat"},
+                "effectivePermissionPreset":"read-only","permissionPresetStatus":"applied"}
+    elif kind == "prompt":
+        request = json.loads(cmd["message"].splitlines()[-1])
+        assert "not-model-context" not in cmd["message"]
+        if "diff" in request:
+            assert request["checks"] and all(check["result"] == "pass" for check in request["checks"])
+            assert "+VALUE = 2" in request["diff"]
+            answer = {"approved":True,"finding":"none"}
+            role = "review"
+        else:
+            assert request["files"] == {"app.py":"VALUE = 1\n"}
+            answer = {"app.py":"VALUE = 2\n"}
+            role = "proposal"
+        with trace.open("a") as log:
+            log.write(role + "\n")
+        emit({"type":"agent_end"})
+        emit({"type":"agent_settled"})
+    elif kind == "get_last_assistant_text":
+        data = {"text":json.dumps(answer)}
+    emit({"type":"response","command":kind,"id":cmd["id"],"success":True,"data":data})
+''')
+        self.binary.chmod(0o700)
+        self.control = self.root / "control"
+        jobs = self.control / "jobs"
+        jobs.mkdir(parents=True)
+        gate = 'test "$PWD" = /work && test ! -e "$1" && test "$(cat app.py)" = "VALUE = 2"'
+        profile = {"repo": str(self.repo), "routes": [{"name": "unused", "argv": ["/bin/false"]}],
+                   "gates": [{"name": "accept", "argv": ["/bin/sh", "-ec", gate, "sh", str(self.secret)]}],
+                   "reviewer": {"name": "unused-review", "argv": ["/bin/false"]},
+                   "allowed_paths": ["app.py"], "max_attempts": 1, "step_seconds": 20, "total_seconds": 70,
+                   "allow_native_engineering": True, "native_baseline_task": "Set VALUE to 2.",
+                   "isolation": "bwrap", "native_proposal_only": True}
+        (jobs / "base.json").write_text(json.dumps(profile))
+
+    def prepare(self):
+        with mock.patch.object(server, "launch"), mock.patch.dict(os.environ, {
+                "HARNESS_OMO_HOME": str(self.home), "HARNESS_OMO_BIN": str(self.binary)}):
+            return server.start_job(self.control, {"job": "base"})
+
+    def test_configured_rpc_session_gets_no_tools_or_ambient_checkout(self):
+        context = self.root / "context.json"
+        context.write_text(json.dumps({"app.py": "VALUE = 1\n"}))
+        output = self.root / "proposal.json"
+        spec = {"proposal_only": True, "task": "Set VALUE to 2.", "files": ["app.py"],
+                "home": str(self.home), "binary": str(self.binary)}
+        env = {"HARNESS_ROLE": "executor", "HARNESS_PROPOSAL_CONTEXT": str(context),
+               "HARNESS_PROPOSAL_FILE": str(output)}
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(native_task.run(spec), 0)
+        self.assertEqual(self.trace.read_text().splitlines(), ["proposal"])
+        self.assertEqual(json.loads(output.read_text()), {"app.py": "VALUE = 2\n"})
+
+    def test_unavailable_isolation_never_calls_the_provider(self):
+        with mock.patch.object(loop.isolation, "locate", side_effect=loop.isolation.Unavailable("fixture")):
+            run = self.prepare()
+            server.child(run)
+        self.assertEqual(loop.status(run / "run")["reason"], "isolation_unavailable/fixture")
+        self.assertFalse(self.trace.exists())
+
+    def test_proposal_gate_and_review_with_real_bwrap(self):
+        try:
+            loop.isolation.locate("bwrap")
+        except loop.isolation.Unavailable as exc:
+            if os.environ.get("HARNESS_REQUIRE_BWRAP") == "1":
+                self.fail(f"required Bubblewrap check cannot run: {exc}")
+            self.skipTest(f"Bubblewrap unavailable: {exc}")
+        run = self.prepare()
+        server.child(run)
+        state = loop.status(run / "run")
+        self.assertEqual(state["status"], "accepted", state["reason"])
+        receipt = state["verification_receipt"]
+        self.assertTrue(receipt["native_proposal_only"])
+        self.assertEqual(self.trace.read_text().splitlines(), ["proposal", "review"])
+        self.assertEqual(receipt["accepted_sha"], receipt["attempts"][0]["candidate_sha"])
+        self.assertEqual((Path(state["worktree"]) / "app.py").read_text(), "VALUE = 2\n")
+        self.assertEqual((self.repo / "app.py").read_text(), "VALUE = 1\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

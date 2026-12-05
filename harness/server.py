@@ -48,7 +48,8 @@ def policy(data):
         max_cost_usd=data.get("max_cost_usd"),
         conditional_gates=tuple(loop.ConditionalGate(command(rule, loop.Gate), tuple(rule["paths"]))
                                 for rule in conditional),
-        isolation=isolation, runtimes=tuple(runtimes))
+        isolation=isolation, runtimes=tuple(runtimes),
+        native_proposal_only=data.get("native_proposal_only", False))
 
 
 def read_job(control, name, selected=None):
@@ -209,8 +210,15 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
         if not isinstance(baseline, str) or not baseline.strip():
             raise ValueError("Invalid baseline task")
         task = baseline
-    if task is not None and data.get("isolation", "none") != "none":
+    proposal = data.get("native_proposal_only") is True
+    if proposal and (interactive or baseline is None or "worktree_binding" in data or workflow != "direct"
+                     or plan is not None or keep_open or auto_intent is not None or contract is not None
+                     or data.get("isolation") != "bwrap"):
+        # First scope: an operator-registered, noninteractive direct baseline in a disposable bwrap worktree.
+        raise ValueError("native_proposal_unsupported")
+    if task is not None and data.get("isolation", "none") != "none" and not proposal:
         # Native OmO needs cloud provider access, which offline isolation never grants.
+        # Proposal mode keeps only the exact no-tool adapter outside the jail; gates stay confined.
         raise ValueError("isolation_excludes_native_engineering")
     request = args.get("request_id")
     if request is not None and (not isinstance(request, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", request)):
@@ -280,6 +288,8 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
                 native_spec = {"project": args["job"], "requested_workflow": requested_workflow, "auto_intent": auto_intent, "task": task, "files": data["allowed_paths"],
                                "workflow": workflow, "plan": plan, "tools": workflows.tools_for(data, workflow),
                                "home": os.environ["HARNESS_OMO_HOME"], "binary": os.environ["HARNESS_OMO_BIN"]}
+                if proposal:
+                    native_spec["proposal_only"] = True
                 if allowed is not None:
                     # Bind replays to how the workflow was chosen, so an explicit request cannot
                     # reuse this request_id to attach to an automatically escalated run.

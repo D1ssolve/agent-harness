@@ -52,7 +52,7 @@ jobs:
         env:
           HARNESS_REQUIRE_BWRAP: "1"
           PYTHONPATH: tests
-        run: python -m unittest -v test_loop
+        run: python -m unittest -v test_loop test_native_proposal
 
   secrets:
     runs-on: ubuntu-latest
