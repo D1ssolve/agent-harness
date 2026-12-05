@@ -98,6 +98,10 @@ class MCPTests(unittest.TestCase):
         self.assertEqual({t["name"] for t in listing["tools"]},set(server.TOOLS))
         state=self.wait(json.loads(started["content"][0]["text"])["run_id"])
         self.assertEqual(state["status"],"accepted")
+        receipt = state["verification_receipt"]
+        self.assertEqual(receipt["accepted_sha"], state["commit"])
+        self.assertEqual([(c["role"], c["result"]) for c in receipt["attempts"][0]["checks"]],
+                         [("gate", "pass"), ("review", "pass")])
         self.assertEqual((Path(state["worktree"])/"input").read_text(),"new")
         self.assertEqual((self.root/"source/input").read_text(),"base")
         with self.assertRaises(ValueError):

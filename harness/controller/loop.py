@@ -296,8 +296,40 @@ def _candidate(folder, tree, state, allowed):
     return _git(folder, tree, "rev-parse", "HEAD").decode().strip(), "pass"
 
 
-def _finish(folder, state, outcome, reason):
+def _receipt(state, policy):
+    """Summarize controller observations without copying commands, logs or task text."""
+    attempts = {}
+    positions = {}
+    plan = [("gate", gate.name) for gate in policy.gates] + [("review", policy.reviewer.name)]
+    for number in range(1, state["attempt"] + 1):
+        route = policy.routes[min(number - 1, len(policy.routes) - 1)].name
+        attempts[number] = dict(attempt=number, candidate_sha=None, executor=dict(name=route, result="not_run"),
+                                checks=[dict(role=role, name=name, result="not_run") for role, name in plan])
+        positions[number] = 0
+    for event in state["events"]:
+        number, stage = event["attempt"], event["stage"]
+        if number not in attempts:
+            continue
+        attempt = attempts[number]
+        if stage == "candidate":
+            attempt["candidate_sha"] = event["sha"]
+        elif stage in ("executor", "executor_result"):
+            attempt["executor"]["result"] = event.get("result", "no_result")
+        elif stage in ("gate", "review", "gate_result", "review_result"):
+            check = attempt["checks"][positions[number]]
+            check["result"] = event.get("result", "no_result")
+            if stage.endswith("_result"):
+                positions[number] += 1
+        elif stage == "rollback":
+            attempt["rollback_reason"] = event["reason"]
+    return dict(version=1, decision=state["status"], reason=state["reason"], base_sha=state["base"],
+                accepted_sha=state["commit"], policy_sha256=state["policy"], attempts=list(attempts.values()))
+
+
+def _finish(folder, state, outcome, reason, *, policy=None):
     state.update(status=outcome, reason=reason, elapsed_seconds=time.time()-state["started"])
+    if policy is not None:
+        state["verification_receipt"] = _receipt(state, policy)
     _event(folder, state, outcome, reason=reason)
     return state
 
@@ -339,7 +371,7 @@ def _run(repo, folder, p, lock, cancel_file):
         shutil.rmtree(scratch)
     scratch.mkdir(mode=0o700)
     if _cancelled(folder, state):
-        return _finish(folder, state, "cancelled", "cancelled")
+        return _finish(folder, state, "cancelled", "cancelled", policy=p)
     if not clone.exists():
         # Clone into a fresh staging directory. Only the completed copy becomes visible.
         with tempfile.TemporaryDirectory(dir=scratch) as staging:
@@ -350,9 +382,9 @@ def _run(repo, folder, p, lock, cancel_file):
 
     while state["attempt"] < p.max_attempts:
         if _cancelled(folder, state):
-            return _finish(folder, state, "cancelled", "cancelled")
+            return _finish(folder, state, "cancelled", "cancelled", policy=p)
         if time.time() >= state["deadline"]:
-            return _finish(folder, state, "exhausted", "time_budget")
+            return _finish(folder, state, "exhausted", "time_budget", policy=p)
         _admit(state, p.max_cost_usd)
         index = min(state["attempt"], len(p.routes)-1)
         state["attempt"] += 1
@@ -364,6 +396,7 @@ def _run(repo, folder, p, lock, cancel_file):
         if verdict == "pass":
             commit, verdict = _candidate(folder, tree, state, p.allowed_paths)
         if verdict == "pass":
+            _event(folder, state, "candidate", sha=commit)
             checks = [("gate", g) for g in p.gates] + [("review", p.reviewer)]
             for i, (role, check) in enumerate(checks):
                 if role == "review":
@@ -384,17 +417,17 @@ def _run(repo, folder, p, lock, cancel_file):
             _git(folder, clone, "worktree", "remove", "--force", tree)
             if _cancelled(folder, state):
                 _recover(folder, state)
-                return _finish(folder, state, "cancelled", "cancelled")
+                return _finish(folder, state, "cancelled", "cancelled", policy=p)
             if time.time() >= state["deadline"]:
                 raise BudgetExpired
             state.update(worktree=str(artifact), commit=commit)
-            return _finish(folder, state, "accepted", "checks_passed")
+            return _finish(folder, state, "accepted", "checks_passed", policy=p)
         state["reason"] = verdict
         _recover(folder, state)
         _event(folder, state, "rollback", reason=verdict)
         if verdict in ("cancelled", "time_budget"):
-            return _finish(folder, state, "cancelled" if verdict == "cancelled" else "exhausted", verdict)
-    return _finish(folder, state, "exhausted", "attempt_budget/" + state["reason"])
+            return _finish(folder, state, "cancelled" if verdict == "cancelled" else "exhausted", verdict, policy=p)
+    return _finish(folder, state, "exhausted", "attempt_budget/" + state["reason"], policy=p)
 
 
 def run(repo: Path, run_dir: Path, policy: Policy, *, cancel_file: Path | None = None):
@@ -415,10 +448,10 @@ def run(repo: Path, run_dir: Path, policy: Policy, *, cancel_file: Path | None =
             state = status(folder)
             _recover(folder, state)
             if isinstance(exc, CostStop):
-                return _finish(folder, state, "exhausted", str(exc))
+                return _finish(folder, state, "exhausted", str(exc), policy=policy)
             if isinstance(exc, BudgetExpired) or time.time() >= state["deadline"]:
-                return _finish(folder, state, "exhausted", "time_budget")
-            return _finish(folder, state, "failed", "git_error/" + type(exc).__name__)
+                return _finish(folder, state, "exhausted", "time_budget", policy=policy)
+            return _finish(folder, state, "failed", "git_error/" + type(exc).__name__, policy=policy)
     finally:
         os.close(lock)
 
