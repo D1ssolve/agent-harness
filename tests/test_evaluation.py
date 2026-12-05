@@ -1,3 +1,4 @@
+import json
 import re
 from pathlib import Path
 import subprocess
@@ -5,8 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from harness.controller.loop import Gate, Policy, Route, run
-from harness.evaluation.__main__ import audit, candidate_files, export_case, fingerprint, render_checks
+from harness.evaluation.corpus import audit, candidate_files, export_case, fingerprint
 from harness.evaluation.cases import CASES
 
 
@@ -34,38 +34,31 @@ class EvaluationCorpusTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 export_case(case, dest)
 
-    def test_controller_uses_held_out_results_not_executor_claims(self):
+    def test_runner_uses_real_controller_and_rejects_incomplete_control(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "harness.evaluation", "run", "--case", "idempotent-count"],
+            cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True,
+            check=True, timeout=45,
+        )
+        report = json.loads(result.stdout)
+        self.assertEqual(report["mode"], "offline-controls")
+        self.assertTrue(report["controls_passed"])
+        self.assertTrue(report["source_repos_unchanged"])
+        self.assertFalse(report["model_used"])
         case = next(c for c in CASES if c.id == "idempotent-count")
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp).resolve()
-            repo = root / "source"
-            repo.mkdir()
-            for name, contents in candidate_files(case).items():
-                (repo / name).write_text(contents)
-            args = ["git", "-c", "core.hooksPath=/dev/null",
-                    "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost"]
-            for cmd in (["init", "-q"], ["add", "."], ["commit", "-qm", case.id]):
-                subprocess.run(args + cmd, cwd=repo, check=True)
-            # Acceptance runs outside the candidate tree and imports the chosen
-            # version of solution.py from the clean, gate-specific checkout.
-            held_out = root / "check.py"
-            held_out.write_text("import sys\nfrom pathlib import Path\n"
-                                "sys.path.insert(0, str(Path.cwd()))\n"
-                                + render_checks(case.held_out)
-                                + "\nif __name__ == '__main__':\n    unittest.main()\n")
-            visible = Gate("visible", (sys.executable, "-m", "unittest", "test_visible"))
-            hidden = Gate("held-out", (sys.executable, "-I", str(held_out)))
-            for label, candidate, expected in (("wrong", case.buggy + "\n# still wrong", "exhausted"),
-                                                ("reference", case.reference, "accepted")):
-                with self.subTest(label=label):
-                    edit = "from pathlib import Path; Path('solution.py').write_text(" + repr(candidate + "\n") + ")"
-                    policy = Policy((Route("fixture", (sys.executable, "-I", "-c", edit)),),
-                                    (visible, hidden), Gate("review", hidden.argv),
-                                    ("solution.py",), max_attempts=1, step_seconds=5, total_seconds=30)
-                    state = run(repo, root / label, policy)
-                    self.assertEqual(state["status"], expected, state.get("reason"))
-                    receipt = state["verification_receipt"]
-                    results = [c["result"] for c in receipt["attempts"][0]["checks"]]
-                    self.assertEqual(results, ["pass", "pass", "pass"] if expected == "accepted"
-                                     else ["pass", "exit_1", "not_run"])
-                    self.assertEqual((repo / "solution.py").read_text(), case.buggy + "\n")
+        wrong, right = report["trials"]
+        for row in (wrong, right):
+            self.assertEqual(row["fixture_sha256"], fingerprint(case))
+            self.assertEqual((row["attempts"], row["interventions"], row["usage"], row["cost"]),
+                             (1, 0, None, None))
+        rejected, accepted = [row["verification_receipt"] for row in (wrong, right)]
+        self.assertEqual(rejected["base_sha"], accepted["base_sha"])
+        self.assertIsNone(rejected["accepted_sha"])
+        self.assertIsNotNone(accepted["accepted_sha"])
+        self.assertEqual([c["result"] for c in rejected["attempts"][0]["checks"]],
+                         ["pass", "exit_1", "not_run"])
+        self.assertEqual([c["result"] for c in accepted["attempts"][0]["checks"]],
+                         ["pass", "pass", "pass"])
+        self.assertEqual((wrong["terminal_stage"], right["terminal_stage"]), ("held-out", "fixture-review"))
+        self.assertEqual((report["comparisons"]["wrong"]["accepted"], report["comparisons"]["reference"]["accepted"]),
+                         (0, 1))
