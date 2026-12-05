@@ -1,0 +1,71 @@
+"""Inspect or run the synthetic evaluation corpus without a model or network."""
+import argparse
+import json
+from pathlib import Path
+
+from .cases import CASES
+from .corpus import audit, export_case, fingerprint
+from .paired import compare_reports
+from .runner import compare, run_paired
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="action", required=True)
+    modes.add_parser("list", help="list IDs, task descriptions and fixture digests")
+    modes.add_parser("verify", help="verify the built-in negative and positive controls")
+    export = modes.add_parser("export", help="create a fresh executor fixture")
+    export.add_argument("case", choices=tuple(case.id for case in CASES))
+    export.add_argument("directory", type=Path)
+    run = modes.add_parser("run", help="compare the two deterministic controls via the real controller")
+    run.add_argument("--case", action="append", choices=tuple(case.id for case in CASES),
+                     help="select a case (repeatable); runs all cases by default")
+    paired = modes.add_parser("run-paired", help="run both controls per case in alternating AB/BA order and compare")
+    paired.add_argument("--case", action="append", choices=tuple(case.id for case in CASES),
+                        help="select a case (repeatable, no duplicates); runs all cases by default")
+    pair = modes.add_parser("compare", help="pair trials from saved reports by identical case and fixture")
+    pair.add_argument("left", type=Path)
+    pair.add_argument("right", type=Path)
+    pair.add_argument("--left-config", required=True)
+    pair.add_argument("--right-config", required=True)
+    args = parser.parse_args(argv)
+    if args.action == "compare":
+        try:
+            left = json.loads(args.left.read_text(encoding="utf-8"))
+            right = json.loads(args.right.read_text(encoding="utf-8"))
+            result = compare_reports(left, right, args.left_config, args.right_config)
+        except (OSError, ValueError, RecursionError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    if args.action == "run-paired":
+        if args.case is not None and len(set(args.case)) != len(args.case):
+            parser.error("duplicate --case selection")
+        result = run_paired([case for case in CASES if args.case is None or case.id in args.case])
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0 if result["controls_passed"] else 1
+    if args.action == "run":
+        selected = [case for case in CASES if args.case is None or case.id in args.case]
+        result = compare(selected)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0 if result["controls_passed"] else 1
+    if args.action == "export":
+        case = next(case for case in CASES if case.id == args.case)
+        try:
+            export_case(case, args.directory)
+        except OSError as exc:
+            parser.error(str(exc))
+        return 0
+    if args.action == "list":
+        for case in CASES:
+            print(json.dumps({"id": case.id, "task": case.task,
+                              "fixture_sha256": fingerprint(case)}, sort_keys=True))
+        return 0
+    rows = [audit(case) for case in CASES]
+    for row in rows:
+        print(json.dumps(row, sort_keys=True))
+    return 0 if all(row["verified"] for row in rows) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

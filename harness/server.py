@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,13 +27,29 @@ CONTROLLER = ROOT / "harness/controller"
 def policy(data):
     def command(item, typ):
         return typ(item["name"], tuple(item["argv"]))
+    conditional = data.get("conditional_gates", [])
+    if (not isinstance(conditional, list) or any(not isinstance(rule, dict)
+            or set(rule) != {"name", "argv", "paths"}
+            or not isinstance(rule["name"], str)
+            or not isinstance(rule["argv"], list) or not all(isinstance(arg, str) for arg in rule["argv"])
+            or not isinstance(rule["paths"], list) or not all(isinstance(path, str) for path in rule["paths"])
+            for rule in conditional)):
+        raise ValueError("invalid conditional gate configuration")
+    isolation, runtimes = data.get("isolation", "none"), data.get("runtimes", [])
+    if (not isinstance(isolation, str) or not isinstance(runtimes, list)
+            or not all(isinstance(path, str) for path in runtimes)):
+        raise ValueError("invalid isolation configuration")
     return loop.Policy(
         routes=tuple(command(x, loop.Route) for x in data["routes"]),
         gates=tuple(command(x, loop.Gate) for x in data["gates"]),
         reviewer=command(data["reviewer"], loop.Gate),
         allowed_paths=tuple(data["allowed_paths"]), max_attempts=data["max_attempts"],
         step_seconds=data["step_seconds"], total_seconds=data["total_seconds"],
-        max_cost_usd=data.get("max_cost_usd"))
+        max_cost_usd=data.get("max_cost_usd"),
+        conditional_gates=tuple(loop.ConditionalGate(command(rule, loop.Gate), tuple(rule["paths"]))
+                                for rule in conditional),
+        isolation=isolation, runtimes=tuple(runtimes),
+        native_proposal_only=data.get("native_proposal_only", False))
 
 
 def read_job(control, name, selected=None):
@@ -62,10 +79,11 @@ def read_job(control, name, selected=None):
 
 def child(folder):
     data = json.loads((folder / "job.json").read_text())
+    options = {"cancel_file": folder / "cancel", "contract": data.get("task_contract")}
     try:
         if "worktree_binding" in data:
             return live_worktree.run(folder, data["worktree_binding"])
-        loop.run(Path(data["repo"]), folder / "run", policy(data), cancel_file=folder / "cancel")
+        loop.run(Path(data["repo"]), folder / "run", policy(data), **options)
     except BlockingIOError:
         # An orphan step supervisor can own the run lock until its original deadline.
         import time
@@ -73,7 +91,7 @@ def child(folder):
         while time.time() < deadline:
             time.sleep(.25)
             try:
-                loop.run(Path(data["repo"]), folder / "run", policy(data), cancel_file=folder / "cancel")
+                loop.run(Path(data["repo"]), folder / "run", policy(data), **options)
                 return
             except BlockingIOError:
                 continue
@@ -145,14 +163,70 @@ TOOLS = {
 }
 
 
-def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=False, auto_intent=None, selected=None):
+TASK_SCHEMA = {"anyOf": [
+    {"type": "string", "minLength": 1},
+    {"type": "object", "additionalProperties": False, "required": ["goal", "criteria"],
+     "properties": {
+         "goal": {"type": "string", "minLength": 1},
+         "criteria": {"type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": True,
+                      "items": {"type": "string", "minLength": 1}},
+         "allowed_paths": {"type": "array", "minItems": 1, "uniqueItems": True,
+                           "items": {"type": "string", "minLength": 1},
+                           "description": "Optional subset of literal files in the operator's isolated profile."},
+     }},
+]}
+
+
+def parse_task(value):
+    if isinstance(value, str) and value.strip() and len(value.encode()) <= 32000:
+        return value, None
+    if isinstance(value, dict) and {"goal", "criteria"} <= set(value) <= {"goal", "criteria", "allowed_paths"}:
+        goal, criteria = value["goal"], value["criteria"]
+        scope = value.get("allowed_paths")
+
+        def text(item):
+            return isinstance(item, str) and bool(item.strip())
+
+        def unique_strings(items, limit):
+            return (isinstance(items, list) and 0 < len(items) <= limit
+                    and all(text(item) for item in items) and len(items) == len(set(items)))
+
+        if (text(goal) and unique_strings(criteria, 20)
+                and ("allowed_paths" not in value or unique_strings(scope, 256))
+                and len(json.dumps(value, ensure_ascii=False).encode()) <= 32000):
+            return goal, {"goal": goal, "criteria": criteria, "allowed_paths": sorted(scope) if scope else None}
+    raise ValueError("invalid_task_contract" if isinstance(value, dict) else "Invalid task")
+
+
+def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=False, auto_intent=None,
+              selected=None, contract=None, auto=False):
     interactive = task is not None
     data = read_job(control, args["job"], selected)
     baseline = data.get("native_baseline_task")
+    native_attempts = data.get("native_baseline_attempts", 1)
+    if type(native_attempts) is not int or not 1 <= native_attempts <= 3:
+        raise ValueError("Native baseline attempts must be an integer from 1 to 3")
     if task is None and baseline is not None:
         if not isinstance(baseline, str) or not baseline.strip():
             raise ValueError("Invalid baseline task")
         task = baseline
+    proposal = data.get("native_proposal_only") is True
+    if proposal and (interactive or baseline is None or "worktree_binding" in data or workflow != "direct"
+                     or plan is not None or keep_open or auto_intent is not None or contract is not None
+                     or data.get("isolation") != "bwrap"):
+        # First scope: an operator-registered, noninteractive direct baseline in a disposable bwrap worktree.
+        raise ValueError("native_proposal_unsupported")
+    block_mcp = data.get("native_block_mcp", False)
+    if type(block_mcp) is not bool:
+        raise ValueError("invalid_native_block_mcp")
+    if block_mcp and (interactive or baseline is None or "worktree_binding" in data or workflow not in {"direct", "goal"}
+                      or plan is not None or keep_open or auto_intent is not None or contract is not None):
+        # Operator opt-in only for a registered, noninteractive direct or goal baseline in a disposable checkout.
+        raise ValueError("native_block_mcp_unsupported")
+    if task is not None and data.get("isolation", "none") != "none" and not proposal:
+        # Native OmO needs cloud provider access, which offline isolation never grants.
+        # Proposal mode keeps only the exact no-tool adapter outside the jail; gates stay confined.
+        raise ValueError("isolation_excludes_native_engineering")
     request = args.get("request_id")
     if request is not None and (not isinstance(request, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", request)):
         raise ValueError("invalid request_id")
@@ -171,22 +245,69 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
             if task is not None:
                 previous = json.loads((folder / "native-task.json").read_text())
                 if (previous["task"], previous.get("requested_workflow", previous.get("workflow", "direct")),
-                        previous.get("plan"), previous.get("keep_open", False), previous.get("auto_intent")) != (task, workflow, plan, keep_open, auto_intent):
+                        previous.get("plan"), previous.get("keep_open", False), previous.get("auto_intent"),
+                        previous.get("contract"), previous.get("auto_selected", auto)) != (
+                        task, workflow, plan, keep_open, auto_intent, contract, auto):
+                    if contract is not None or previous.get("contract") is not None:
+                        raise ValueError("request_id_contract_conflict")
                     raise ValueError("request_id already used for a different task or workflow")
             return folder
+        allowed = None
+        if task is not None:
+            # Validate operator risk rules against the original profile, then evaluate the
+            # task's enforced scope. Neither task text nor an explicit mode can relax them.
+            allowed = workflows.risk_allowed(data, (contract or {}).get("allowed_paths") or data["allowed_paths"])
+        if contract is not None:
+            if "worktree_binding" in data:
+                raise ValueError("task_contract_requires_isolated_project")
+            scope = contract["allowed_paths"]
+            if scope is not None:
+                if not set(scope).issubset(data["allowed_paths"]):
+                    raise ValueError("task_scope_exceeds_operator_profile")
+                data["allowed_paths"] = scope
+                rules = []
+                for rule in data.get("conditional_gates", []):
+                    paths = [path for path in rule["paths"] if path in scope]
+                    if paths:
+                        rules.append({**rule, "paths": paths})
+                data["conditional_gates"] = rules
+            body = json.dumps(contract, sort_keys=True, separators=(",", ":"))
+            data["task_contract"] = {"version": 1, "sha256": hashlib.sha256(body.encode()).hexdigest(),
+                                     "criteria_count": len(contract["criteria"])}
         with tempfile.TemporaryDirectory(dir=directory) as staging:
             staged = Path(staging) / "job"
             staged.mkdir(mode=0o700)
             if task is not None:
                 requested_workflow = workflow
-                if auto_intent in workflows.ALTERNATIVES:
-                    recommendation = workflows.recommend(workflow_catalog(control, data), auto_intent)
+                # An explicit mode or an approved plan is never replaced; under a risk rule it
+                # must itself be permitted, installed and enabled. Nothing downgrades silently.
+                fixed = not auto or plan is not None
+                if allowed is not None and fixed and workflow not in allowed:
+                    raise ValueError("workflow_not_allowed_by_risk_policy")
+                if auto_intent in workflows.ALTERNATIVES or allowed is not None:
+                    recommendation = workflows.pick(workflow_catalog(control, data), workflow,
+                        () if fixed else workflows.ALTERNATIVES.get(auto_intent, ()), allowed)
                     if not recommendation["available"]:
+                        if allowed is not None:
+                            raise ValueError("required_workflow_unavailable")
                         raise dialogue.DialogueError("no_available_workflow_for_intent")
                     workflow = recommendation["workflow"]
                 native_spec = {"project": args["job"], "requested_workflow": requested_workflow, "auto_intent": auto_intent, "task": task, "files": data["allowed_paths"],
                                "workflow": workflow, "plan": plan, "tools": workflows.tools_for(data, workflow),
                                "home": os.environ["HARNESS_OMO_HOME"], "binary": os.environ["HARNESS_OMO_BIN"]}
+                if proposal:
+                    native_spec["proposal_only"] = True
+                if block_mcp:
+                    if workflow not in {"direct", "goal"}:
+                        # A risk rule may have selected another workflow; never dispatch it under this overlay.
+                        raise ValueError("native_block_mcp_unsupported")
+                    native_spec["native_block_mcp"] = True
+                if allowed is not None:
+                    # Bind replays to how the workflow was chosen, so an explicit request cannot
+                    # reuse this request_id to attach to an automatically escalated run.
+                    native_spec["auto_selected"] = auto
+                if contract is not None:
+                    native_spec["contract"] = contract
                 if "worktree_binding" in data:
                     native_spec["worktree_binding"] = data["worktree_binding"]
                 if interactive:
@@ -197,7 +318,10 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
                     sys.executable, "-I", str(CONTROLLER / "native_task.py"), str(folder / "native-task.json")]}]
                 if baseline is not None:
                     data["reviewer"] = {"name": "omo-diff-review", "argv": data["routes"][0]["argv"]}
-                data["max_attempts"] = 1
+                # Preserve one dispatch attempt unless the operator provisions this baseline for retries.
+                # Never replay an interactive or existing-worktree workflow.
+                retry_baseline = baseline is not None and not interactive and "worktree_binding" not in data
+                data["max_attempts"] = native_attempts if retry_baseline else 1
             commands = list(data["routes"])
             if "reviewer" in data:
                 commands.append(data["reviewer"])
@@ -319,16 +443,16 @@ def call(control, name, args, *, selected=None):
     if name == "omo_engineer":
         if set(args) - {"workflow", "plan", "intent", "keep_open"} != {"project", "task", "request_id"} or not args["request_id"]:
             raise ValueError("Expected project, task and stable request_id")
-        task = args["task"]
-        if not isinstance(task, str) or not task.strip() or len(task.encode()) > 32000:
-            raise ValueError("Invalid task")
+        task, contract = parse_task(args["task"])
         plan = args.get("plan")
         workflow = workflows.choose(args.get("workflow", "auto"), args.get("intent"), plan)
         keep_open = args.get("keep_open", args.get("intent") is not None or workflow in {"ulw-plan", "ulw-research"})
         if type(keep_open) is not bool:
             raise dialogue.DialogueError("invalid_keep_open")
+        auto = args.get("workflow", "auto") == "auto"
         folder = start_job(control, {"job":args["project"], "request_id":args["request_id"]}, task, workflow, plan, keep_open,
-                           args.get("intent") if args.get("workflow", "auto") == "auto" else None, selected=selected)
+                           args.get("intent") if auto else None,
+                           selected=selected, contract=contract, auto=auto)
         return dict(run_id=folder.name, **summary(folder))
     field = TOOLS[name][1]
     supplied = set(args) - ({"request_id"} if name == "job_start" else set())
@@ -341,7 +465,8 @@ def call(control, name, args, *, selected=None):
         catalog = workflow_catalog(control, project)
         result = {"project": args["project"], "workflows": catalog}
         if "intent" in args:
-            result["recommendation"] = workflows.recommend(catalog, args["intent"])
+            result["recommendation"] = workflows.recommend(
+                catalog, args["intent"], workflows.risk_allowed(project, project["allowed_paths"]))
         return result
     if name == "omo_health":
         with tempfile.TemporaryDirectory(dir=control) as tmp, Native(Path(tmp)) as rpc:
@@ -444,6 +569,7 @@ def serve(control):
                             "required": ["project", "task", "request_id"], "properties": {
                                 key: {"type":"string"} for key in ("project","task","request_id")}}
                         item["inputSchema"]["properties"].update(
+                            task=TASK_SCHEMA,
                             workflow={"type":"string", "enum":["auto", *workflows.GUIDE], "default":"auto"},
                             intent=intent, keep_open={"type":"boolean", "description":"Offer resume or finish at each settled turn until the step deadline. Defaults on when intent is supplied or the mode is planning or research."},
                             plan={"type":"string", "description":"Approved plan basename, required only for ulw-execute."})
@@ -455,6 +581,8 @@ def serve(control):
                             schema["required"].remove("project")
                             schema["properties"]["project"] = {"type":"string","enum":["current"],"default":"current"}
                             item["description"] += " Use current for this existing working copy; edits are in place."
+                            if item["name"] == "omo_engineer":
+                                schema["properties"]["task"] = {"type": "string", "minLength": 1}
                         if item["name"] == "job_cancel":
                             item["description"] = "Stop execution in the active worktree. Existing edits stay on disk."
                         if item["name"] == "omo_finish":

@@ -253,7 +253,8 @@ export default function (pi) {
         run = self.mcp("omo_engineer",project="test",request_id="permission",task="Edit",intent="bounded_edit")
         state = self.mcp("omo_wait",run_id=run["run_id"],timeout_seconds=5)
         self.assertEqual(state["pending"],[])
-        self.assertIn("exit_32",state["reason"])
+        self.assertEqual(state["reason"], "native_stop/operator_input_required")
+        self.assertEqual(state["verification_receipt"]["attempts"][0]["executor"]["result"], "exit_32")
         self.assertNotIn("SENSITIVE", json.dumps(state))
 
     def test_deadline_and_concurrent_first_writer(self):
