@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .cases import CASES
 from .corpus import audit, export_case, fingerprint
+from .paired import compare_reports
 from .runner import compare
 
 
@@ -19,7 +20,21 @@ def main(argv: list[str] | None = None) -> int:
     run = modes.add_parser("run", help="compare the two deterministic controls via the real controller")
     run.add_argument("--case", action="append", choices=tuple(case.id for case in CASES),
                      help="select a case (repeatable); runs all cases by default")
+    pair = modes.add_parser("compare", help="pair trials from saved reports by identical case and fixture")
+    pair.add_argument("left", type=Path)
+    pair.add_argument("right", type=Path)
+    pair.add_argument("--left-config", required=True)
+    pair.add_argument("--right-config", required=True)
     args = parser.parse_args(argv)
+    if args.action == "compare":
+        try:
+            left = json.loads(args.left.read_text(encoding="utf-8"))
+            right = json.loads(args.right.read_text(encoding="utf-8"))
+            result = compare_reports(left, right, args.left_config, args.right_config)
+        except (OSError, ValueError, RecursionError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
     if args.action == "run":
         selected = [case for case in CASES if args.case is None or case.id in args.case]
         result = compare(selected)
