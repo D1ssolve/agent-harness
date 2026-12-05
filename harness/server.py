@@ -149,6 +149,9 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
     interactive = task is not None
     data = read_job(control, args["job"], selected)
     baseline = data.get("native_baseline_task")
+    native_attempts = data.get("native_baseline_attempts", 1)
+    if type(native_attempts) is not int or not 1 <= native_attempts <= 3:
+        raise ValueError("Native baseline attempts must be an integer from 1 to 3")
     if task is None and baseline is not None:
         if not isinstance(baseline, str) or not baseline.strip():
             raise ValueError("Invalid baseline task")
@@ -197,7 +200,10 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
                     sys.executable, "-I", str(CONTROLLER / "native_task.py"), str(folder / "native-task.json")]}]
                 if baseline is not None:
                     data["reviewer"] = {"name": "omo-diff-review", "argv": data["routes"][0]["argv"]}
-                data["max_attempts"] = 1
+                # Preserve one dispatch attempt unless the operator provisions this baseline for retries.
+                # Never replay an interactive or existing-worktree workflow.
+                retry_baseline = baseline is not None and not interactive and "worktree_binding" not in data
+                data["max_attempts"] = native_attempts if retry_baseline else 1
             commands = list(data["routes"])
             if "reviewer" in data:
                 commands.append(data["reviewer"])

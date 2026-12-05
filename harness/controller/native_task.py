@@ -7,7 +7,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from harness.controller.loop import native_diagnostic
+from harness.controller.loop import check_feedback, native_diagnostic
 from harness.omo.omo_chat import OmoChatError, ask
 
 
@@ -42,6 +42,17 @@ def run(spec, folder=None):
     channel = folder if spec.get("interactive") else None
     request = {"task": spec["task"], "writable_files": spec["files"],
                "instructions": "Follow the requested workflow in this checkout. Leave build, tests and review to the controller."}
+    if not channel and "worktree_binding" not in spec:
+        raw_feedback = os.environ.get("HARNESS_CHECK_FEEDBACK", "")
+        if 0 < len(raw_feedback) <= 512:
+            try:
+                feedback = check_feedback(json.loads(raw_feedback))
+            except (ValueError, RecursionError):
+                feedback = None
+            if feedback:
+                request["previous_check"] = feedback
+                request["instructions"] += (" This is a clean checkout of the original base. "
+                                            "Revise your approach to address the previous check failure.")
     if "worktree_binding" in spec:
         from harness.workspace import binding
         if binding(Path.cwd()) != spec["worktree_binding"]:

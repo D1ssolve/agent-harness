@@ -156,6 +156,47 @@ def _supervise(spec):
         p.wait()
 
 
+_REVIEW_FINDINGS = ("none", "correctness", "scope", "test_coverage", "performance")
+_RETRYABLE_NATIVE = frozenset({
+    "provider_rate_limit", "provider_network", "provider_provider_unavailable", "rpc_eof", "rpc_deadline",
+})
+
+
+def check_feedback(value):
+    """Allow only compact check identifiers and controller-defined findings."""
+    if not isinstance(value, dict):
+        return None
+    stage, name, result = (value.get(key) for key in ("stage", "check", "result"))
+    if (stage not in ("gate", "review") or not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", name)
+            or not isinstance(result, str) or not re.fullmatch(r"exit_[1-9][0-9]{0,2}", result)):
+        return None
+    feedback = {"stage": stage, "check": name, "result": result}
+    if stage == "review":
+        finding = value.get("finding")
+        if finding not in _REVIEW_FINDINGS[1:]:
+            return None
+        feedback["finding"] = finding
+    return feedback
+
+
+def _stop_reason(state):
+    # A persisted native result also fences resume if the controller died before rollback.
+    events = [e for e in state["events"] if e["attempt"] == state["attempt"]]
+    for event in reversed(events):
+        diagnostic = (event.get("metrics") or {}).get("native_diagnostic")
+        if diagnostic and diagnostic["code"] not in _RETRYABLE_NATIVE:
+            return "native_stop/" + diagnostic["code"]
+    rollbacks = [e for e in state["events"] if e["stage"] == "rollback"]
+    if len(rollbacks) >= 2:
+        previous, latest = rollbacks[-2:]
+        feedback = latest.get("feedback")
+        if (feedback and latest["attempt"] == state["attempt"] == previous["attempt"] + 1
+                and feedback == previous.get("feedback")):
+            return "repeated_failure/" + latest["reason"]
+    return None
+
+
 TOKEN_FIELDS = ("input", "output", "cacheRead", "cacheWrite", "total")
 
 # Protocol/adapter classifications only. Never retain arbitrary error strings.
@@ -207,7 +248,7 @@ def _metrics(path):
     cost = data.get("cost")
     if type(cost) in (int, float) and 0 <= cost < 10**15 and math.isfinite(cost):
         result["cost"] = cost
-    if data.get("review_finding") in ("none", "correctness", "scope", "test_coverage", "performance"):
+    if data.get("review_finding") in _REVIEW_FINDINGS:
         result["review_finding"] = data["review_finding"]
     diagnostic = native_diagnostic(data.get("native_diagnostic"))
     if diagnostic is not None:
@@ -253,6 +294,10 @@ def _execute(folder, lock, state, cmd, cwd, role, seconds, *, extra_env=None):
             env.update(extra_env)
         env.update(HARNESS_ATTEMPT=str(state["attempt"]), HARNESS_FEEDBACK=state["reason"],
                    HARNESS_STEP_DEADLINE=str(deadline), HARNESS_ROLE=role, HARNESS_BASE=state["base"], HARNESS_ROUTE=cmd.name)
+        if role == "executor" and state["events"]:
+            last = next((e for e in reversed(state["events"]) if e["stage"] == "rollback"), {})
+            if last.get("attempt") == state["attempt"] - 1 and last.get("feedback"):
+                env["HARNESS_CHECK_FEEDBACK"] = json.dumps(last["feedback"])
         if role == "review":
             evidence = [{"name": e["name"], "result": e["result"], "elapsed_seconds": e["elapsed_seconds"]}
                         for e in state["events"] if e["stage"] == "gate_result" and e["attempt"] == state["attempt"]]
@@ -360,6 +405,8 @@ def _receipt(state, policy):
                 positions[number] += 1
         elif stage == "rollback":
             attempt["rollback_reason"] = event["reason"]
+            if event.get("feedback"):
+                attempt["check_feedback"] = event["feedback"]
     return dict(version=1, decision=state["status"], reason=state["reason"], base_sha=state["base"],
                 accepted_sha=state["commit"], policy_sha256=state["policy"], attempts=list(attempts.values()))
 
@@ -410,6 +457,8 @@ def _run(repo, folder, p, lock, cancel_file):
     scratch.mkdir(mode=0o700)
     if _cancelled(folder, state):
         return _finish(folder, state, "cancelled", "cancelled", policy=p)
+    if stop := _stop_reason(state):
+        return _finish(folder, state, "exhausted", stop, policy=p)
     if not clone.exists():
         # Clone into a fresh staging directory. Only the completed copy becomes visible.
         with tempfile.TemporaryDirectory(dir=scratch) as staging:
@@ -430,6 +479,7 @@ def _run(repo, folder, p, lock, cancel_file):
             state["escalations"] += 1
         tree = _tree(folder, state, f"attempt-{state['attempt']}", state["base"])
         route = p.routes[index]
+        feedback = None
         verdict = _execute(folder, lock, state, route, tree, "executor", p.step_seconds)
         if verdict == "pass":
             commit, verdict = _candidate(folder, tree, state, p.allowed_paths)
@@ -443,6 +493,9 @@ def _run(repo, folder, p, lock, cancel_file):
                 verdict = _execute(folder, lock, state, check, inspect, role, p.step_seconds)
                 _git(folder, clone, "worktree", "remove", "--force", inspect)
                 if verdict != "pass":
+                    event = state["events"][-1]
+                    feedback = check_feedback(dict(stage=role, check=check.name, result=verdict,
+                        finding=(event.get("metrics") or {}).get("review_finding")))
                     verdict = f"{role}/{check.name}/{verdict}"
                     break
         if _cancelled(folder, state):
@@ -461,10 +514,12 @@ def _run(repo, folder, p, lock, cancel_file):
             state.update(worktree=str(artifact), commit=commit)
             return _finish(folder, state, "accepted", "checks_passed", policy=p)
         state["reason"] = verdict
+        _event(folder, state, "rollback", reason=verdict, **({"feedback": feedback} if feedback else {}))
         _recover(folder, state)
-        _event(folder, state, "rollback", reason=verdict)
         if verdict in ("cancelled", "time_budget"):
             return _finish(folder, state, "cancelled" if verdict == "cancelled" else "exhausted", verdict, policy=p)
+        if stop := _stop_reason(state):
+            return _finish(folder, state, "exhausted", stop, policy=p)
     return _finish(folder, state, "exhausted", "attempt_budget/" + state["reason"], policy=p)
 
 
