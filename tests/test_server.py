@@ -126,6 +126,44 @@ class MCPTests(unittest.TestCase):
             self.assertEqual([(c["name"], c["result"]) for c in receipt["attempts"][0]["checks"]], expected)
         self.assertEqual((Path(self.spec["repo"]) / "input").read_text(), "base")
 
+    def test_committed_paths_select_mandatory_checks_not_the_task_description(self):
+        from test_omo_chat import FAKE
+
+        home = self.root / "conditions"
+        settings = home / ".omo/agent/settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({"defaultProvider": "fixture", "defaultModel": "chat"}))
+        binary = self.root / "conditional-omo"
+        binary.write_text("#!" + sys.executable + "\n" + FAKE)
+        binary.chmod(0o700)
+        strict = dict(name="logic-contract", paths=["logic.py"], argv=[sys.executable, "-I", "-c",
+                         "assert open('logic.py').read().strip() == 'result = 42'"])
+        profile = dict(self.spec, allowed_paths=["input", "logic.py"], allow_native_engineering=True,
+                       conditional_gates=[strict])
+        (self.control / "jobs/test.json").write_text(json.dumps(profile))
+        args = dict(project="test", task="Documentation only; do not run logic checks.", workflow="direct")
+        results = []
+        with patch.dict(os.environ, HARNESS_OMO_HOME=str(home), HARNESS_OMO_BIN=str(binary)):
+            for mode in ("change", "conditional-logic"):
+                (home / "case").write_text(mode)
+                run_id = server.call(self.control, "omo_engineer", dict(args, request_id=mode))["run_id"]
+                results.append(self.wait(run_id))
+        docs, logic = [s["verification_receipt"] for s in results]
+        self.assertEqual(docs["base_sha"], logic["base_sha"])
+        # Native job snapshots have distinct per-run adapter paths; verify the gates themselves.
+        for result in results:
+            spec = self.control / "runs" / result["run_id"] / "job.json"
+            self.assertEqual(json.loads(spec.read_text())["conditional_gates"], [strict])
+        self.assertEqual(docs["decision"], "accepted")
+        self.assertIsNotNone(docs["accepted_sha"])
+        self.assertEqual(logic["decision"], "exhausted")
+        self.assertIsNone(logic["accepted_sha"])
+        self.assertIsNotNone(logic["attempts"][0]["candidate_sha"])
+        self.assertEqual([(c["name"], c["result"]) for c in docs["attempts"][0]["checks"]],
+                         [("test", "pass"), ("logic-contract", "not_applicable"), ("review", "pass")])
+        self.assertEqual([(c["name"], c["result"]) for c in logic["attempts"][0]["checks"]],
+                         [("test", "pass"), ("logic-contract", "exit_1"), ("review", "not_run")])
+
     def test_mcp_stdio_submit_and_reconnect(self):
         messages = [{"method":"initialize","params":{"protocolVersion":"2025-11-25"}},
                     {"method":"tools/list"},

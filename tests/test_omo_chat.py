@@ -66,9 +66,10 @@ for line in sys.stdin:
             emit({"type":"skill_invocation","skills":[{"name":item["name"][6:],"path":item["filePath"]}]})
         if mode=="turn_limit":
             for _ in range(13): emit({"type":"turn_start"})
-        if mode=="change":
+        if mode in ("change", "conditional-logic"):
             assert {"read","edit","write"} <= set(sys.argv[sys.argv.index("--tools")+1].split(","))
             Path("input").write_text("new")
+            if mode == "conditional-logic": Path("logic.py").write_text("result = -1\n")
         if mode=="dialog":
             emit({"type":"extension_ui_request","id":"7","method":"confirm","title":"SENSITIVE"})
             time.sleep(30)

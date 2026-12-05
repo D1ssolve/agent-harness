@@ -25,6 +25,12 @@ class Gate:
 
 
 @dataclasses.dataclass(frozen=True)
+class ConditionalGate:
+    gate: Gate
+    paths: tuple[str, ...]
+
+
+@dataclasses.dataclass(frozen=True)
 class Route:
     name: str
     argv: tuple[str, ...]
@@ -40,6 +46,7 @@ class Policy:
     total_seconds: float = 300
     step_seconds: float = 60
     max_cost_usd: float | None = None
+    conditional_gates: tuple[ConditionalGate, ...] = ()
 
 
 def _validate(p: Policy):
@@ -58,7 +65,14 @@ def _validate(p: Policy):
         if (not Path(path).parts or Path(path).is_absolute() or '..' in Path(path).parts
                 or '.git' in Path(path.lower()).parts or str(Path(path)) != path):
             raise ValueError("allowed_paths must contain literal relative filenames")
-    for cmd in (*p.routes, *p.gates, p.reviewer):
+    names = {gate.name for gate in (*p.gates, p.reviewer)}
+    for rule in p.conditional_gates:
+        if not rule.paths or not set(rule.paths).issubset(p.allowed_paths):
+            raise ValueError("conditional gate paths must name allowed files")
+        if rule.gate.name in names:
+            raise ValueError("conditional gate names must be unique")
+        names.add(rule.gate.name)
+    for cmd in (*p.routes, *p.gates, *(rule.gate for rule in p.conditional_gates), p.reviewer):
         if not cmd.name or not cmd.argv or not Path(cmd.argv[0]).is_absolute():
             raise ValueError("commands require a name and absolute executable")
 
@@ -377,7 +391,9 @@ def _receipt(state, policy):
     """Summarize controller observations without copying commands, logs or task text."""
     attempts = {}
     positions = {}
-    plan = [("gate", gate.name) for gate in policy.gates] + [("review", policy.reviewer.name)]
+    plan = ([("gate", gate.name) for gate in policy.gates]
+            + [("gate", rule.gate.name) for rule in policy.conditional_gates]
+            + [("review", policy.reviewer.name)])
     for number in range(1, state["attempt"] + 1):
         route = policy.routes[min(number - 1, len(policy.routes) - 1)].name
         attempts[number] = dict(attempt=number, candidate_sha=None, executor=dict(name=route, result="not_run"),
@@ -395,10 +411,10 @@ def _receipt(state, policy):
             diagnostic = native_diagnostic((event.get("metrics") or {}).get("native_diagnostic"))
             if stage == "executor_result" and event.get("result") != "pass" and diagnostic is not None:
                 attempt["executor"]["native_diagnostic"] = diagnostic
-        elif stage in ("gate", "review", "gate_result", "review_result"):
+        elif stage in ("gate", "review", "gate_result", "review_result", "gate_skipped"):
             check = attempt["checks"][positions[number]]
             check["result"] = event.get("result", "no_result")
-            if stage.endswith("_result"):
+            if stage.endswith("_result") or stage == "gate_skipped":
                 diagnostic = native_diagnostic((event.get("metrics") or {}).get("native_diagnostic"))
                 if stage == "review_result" and event.get("result") != "pass" and diagnostic is not None:
                     check["native_diagnostic"] = diagnostic
@@ -424,6 +440,8 @@ def _run(repo, folder, p, lock, cancel_file):
     # Preserve fingerprints of jobs provisioned before metered admission was added.
     if p.max_cost_usd is None:
         settings.pop("max_cost_usd")
+    if not p.conditional_gates:
+        settings.pop("conditional_gates")  # Preserve original provisioned policy fingerprints.
     fingerprint = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
     state_file = folder / "state.json"
     clone = folder / "clone"
@@ -485,8 +503,23 @@ def _run(repo, folder, p, lock, cancel_file):
             commit, verdict = _candidate(folder, tree, state, p.allowed_paths)
         if verdict == "pass":
             _event(folder, state, "candidate", sha=commit)
-            checks = [("gate", g) for g in p.gates] + [("review", p.reviewer)]
-            for i, (role, check) in enumerate(checks):
+            # Route by the controller's committed diff, not the task text or worker metadata.
+            matched = set()
+            if p.conditional_gates:
+                raw = _git(folder, clone, "diff", "--no-ext-diff", "--name-only", "--no-renames",
+                           "-z", state["base"], commit)
+                matched = {os.fsdecode(name) for name in raw.split(b"\0") if name}
+                if not matched.issubset(p.allowed_paths):
+                    _recover(folder, state)
+                    _event(folder, state, "rollback", reason="scope_violation")
+                    return _finish(folder, state, "exhausted", "scope_violation", policy=p)
+            checks = ([("gate", gate, True) for gate in p.gates]
+                      + [("gate", rule.gate, not matched.isdisjoint(rule.paths)) for rule in p.conditional_gates]
+                      + [("review", p.reviewer, True)])
+            for i, (role, check, required) in enumerate(checks):
+                if not required:
+                    _event(folder, state, "gate_skipped", name=check.name, result="not_applicable")
+                    continue
                 if role == "review":
                     _admit(state, p.max_cost_usd)
                 inspect = _tree(folder, state, f"check-{state['attempt']}-{i}", commit)
