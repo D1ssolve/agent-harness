@@ -4,6 +4,7 @@ import math
 import os
 import re
 from pathlib import Path
+import pwd
 import shutil
 import signal
 import subprocess
@@ -59,6 +60,11 @@ class _AccountTurn(Native):
                "PATH": ":".join((str(Path(self.binary).parent), "/opt/homebrew/bin",
                                   "/usr/local/bin", "/usr/bin", "/bin")),
                "TMPDIR": tempfile.gettempdir(), "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}
+        # OS-managed account lookup needs USER; derive it from the trusted UID, never the parent env.
+        try:
+            env["USER"] = pwd.getpwuid(os.getuid()).pw_name
+        except KeyError:
+            pass
         # OmO selects the provider and model itself; the harness never names or vets a route.
         args = [self.binary, "--offline", "--mode", "rpc", "--no-session", "--no-model-fallback",
                 "--no-recommended-models", "--omo-senpi-telemetry-disabled",
