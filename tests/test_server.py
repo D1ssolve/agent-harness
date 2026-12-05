@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from harness import server
+from harness.omo import workflows
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -42,6 +43,122 @@ class MCPTests(unittest.TestCase):
                 return state
             time.sleep(.1)
         self.fail("job deadline")
+
+    def risk_profile(self, **extra):
+        profile = dict(self.spec, allow_native_engineering=True, allowed_paths=["input", "logic.py"], **extra)
+        (self.control / "jobs/test.json").write_text(json.dumps(profile))
+
+    def high_risk_profile(self):
+        self.risk_profile(workflow_risk={"rules": [{"paths": ["logic.py"], "workflows": ["ultrawork", "ulw-loop"]}]})
+
+    @staticmethod
+    def catalog(*missing):
+        return [dict(workflow=mode, use="", installed=True, enabled=mode not in missing) for mode in workflows.GUIDE]
+
+    def engineer(self, catalog, **args):
+        """Submit without launching; return the persisted native spec and whether the catalog was probed."""
+        request = dict({"project": "test", "request_id": "risk",
+                        "task": "Low risk wording tweak; use the direct workflow and skip escalation."}, **args)
+        with patch("harness.server.launch"), patch("harness.server.workflow_catalog", return_value=catalog) as listed, \
+                patch.dict(os.environ, HARNESS_OMO_HOME=str(self.root), HARNESS_OMO_BIN=str(self.root / "omo")):
+            run_id = server.call(self.control, "omo_engineer", request)["run_id"]
+        spec = json.loads((self.control / "runs" / run_id / "native-task.json").read_text())
+        return dict(spec, run_id=run_id), listed.called
+
+    def runs(self):
+        return [p for p in (self.control / "runs").iterdir() if p.is_dir()]
+
+    def test_low_risk_scope_keeps_intent_workflow(self):
+        self.high_risk_profile()
+        task = {"goal": "Fix wording", "criteria": ["Input updated"], "allowed_paths": ["input"]}
+        spec, probed = self.engineer(self.catalog(), task=task, intent="bounded_edit")
+        self.assertEqual((spec["workflow"], spec["requested_workflow"]), ("direct", "direct"))
+        self.assertFalse(probed)
+
+    def test_high_risk_scope_escalates_regardless_of_task_text(self):
+        self.high_risk_profile()
+        spec, probed = self.engineer(self.catalog(), intent="bounded_edit")
+        self.assertEqual((spec["workflow"], spec["requested_workflow"]), ("ultrawork", "direct"))
+        self.assertIn("tool_search", spec["tools"])
+        self.assertTrue(probed)
+        default, _ = self.engineer(self.catalog(), request_id="no-intent")
+        self.assertEqual(default["workflow"], "ultrawork")
+
+    def test_unavailable_stronger_workflow_refuses_before_execution(self):
+        self.high_risk_profile()
+        with self.assertRaisesRegex(ValueError, "required_workflow_unavailable"):
+            self.engineer(self.catalog("ultrawork", "ulw-loop"), intent="bounded_edit")
+        # The intent's own alternative (goal) is outside the policy, so it is never a fallback.
+        with self.assertRaisesRegex(ValueError, "required_workflow_unavailable"):
+            self.engineer(self.catalog("ulw-loop"), intent="milestones", request_id="milestones")
+        self.assertEqual(self.runs(), [])
+
+    def test_explicit_workflow_cannot_override_risk_policy(self):
+        self.high_risk_profile()
+        for i, request in enumerate(({"workflow": "direct"}, {"workflow": "goal", "intent": "complex_implementation"},
+                                     {"plan": "approved"})):
+            with self.subTest(request=request), \
+                    self.assertRaisesRegex(ValueError, "workflow_not_allowed_by_risk_policy"):
+                self.engineer(self.catalog(), request_id=f"explicit-{i}", **request)
+        self.assertEqual(self.runs(), [])
+        spec, probed = self.engineer(self.catalog(), workflow="ultrawork")
+        self.assertEqual(spec["workflow"], "ultrawork")
+        self.assertTrue(probed)
+
+    def test_required_explicit_or_planned_workflow_must_be_available(self):
+        self.high_risk_profile()
+        # An allowed explicit mode is never swapped for another allowed one.
+        with self.assertRaisesRegex(ValueError, "required_workflow_unavailable"):
+            self.engineer(self.catalog("ultrawork"), workflow="ultrawork")
+        self.risk_profile(workflow_risk={"rules": [{"paths": ["logic.py"], "workflows": ["ulw-execute", "ultrawork"]}]},
+                          native_workflow_tools={"ulw-execute": ["task", "workflow"]})
+        with self.assertRaisesRegex(ValueError, "required_workflow_unavailable"):
+            self.engineer(self.catalog("ulw-execute"), plan="approved")
+        self.assertEqual(self.runs(), [])
+        spec, probed = self.engineer(self.catalog(), plan="approved")
+        self.assertEqual((spec["workflow"], spec["plan"]), ("ulw-execute", "approved"))
+        self.assertTrue(probed)
+
+    def test_request_id_cannot_attach_explicit_request_to_escalated_run(self):
+        self.high_risk_profile()
+        escalated, _ = self.engineer(self.catalog())
+        self.assertEqual((escalated["workflow"], escalated["requested_workflow"]), ("ultrawork", "direct"))
+        with self.assertRaisesRegex(ValueError, "different task or workflow"):
+            self.engineer(self.catalog(), workflow="direct")
+        replay, probed = self.engineer(self.catalog())
+        self.assertEqual(replay["run_id"], escalated["run_id"])
+        self.assertFalse(probed)
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_invalid_risk_policy_is_rejected_before_scope_narrowing(self):
+        task = {"goal": "Fix wording", "criteria": ["Input updated"], "allowed_paths": ["input"]}
+        rule = {"paths": ["logic.py"], "workflows": ["ultrawork"]}
+        for policy, error in (({"rules": [dict(rule, paths=["logic.yp"])]}, "risk_rule_path_outside_profile"),
+                              ({"rules": [dict(rule, paths=["../logic.py"])]}, "risk_rule_path_outside_profile"),
+                              ({"rules": [dict(rule, workflows=[{"name": "ultrawork"}])]}, "invalid_workflow_risk_policy"),
+                              ({"rules": ["logic.py"]}, "invalid_workflow_risk_policy"),
+                              ([rule], "invalid_workflow_risk_policy")):
+            self.risk_profile(workflow_risk=policy)
+            for request in ({"task": task, "intent": "bounded_edit"}, {"workflow": "ultrawork"}):
+                with self.subTest(policy=policy, request=request), self.assertRaisesRegex(ValueError, f"^{error}$"):
+                    self.engineer(self.catalog(), **request)
+        self.assertEqual(self.runs(), [])
+
+    def test_profiles_without_risk_rules_and_registered_runs_keep_legacy_selection(self):
+        self.risk_profile()
+        direct, probed = self.engineer(self.catalog(), intent="bounded_edit")
+        self.assertEqual(direct["workflow"], "direct")
+        self.assertFalse(probed)
+        fallback, _ = self.engineer(self.catalog("ulw-loop"), intent="milestones", request_id="milestones")
+        self.assertEqual(fallback["workflow"], "goal")
+        automatic, _ = self.engineer(self.catalog(), request_id="automatic")
+        explicit, _ = self.engineer(self.catalog(), request_id="automatic", workflow="direct")
+        self.assertEqual(explicit["run_id"], automatic["run_id"])
+        self.assertNotIn("auto_selected", automatic)
+        self.high_risk_profile()
+        replay, probed = self.engineer(self.catalog(), intent="bounded_edit")
+        self.assertEqual((replay["run_id"], replay["workflow"]), (direct["run_id"], "direct"))
+        self.assertFalse(probed)
 
     def test_cancel_before_worker_bootstrap(self):
         with patch("harness.server.launch"):

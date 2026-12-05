@@ -101,16 +101,56 @@ def choose(workflow, intent, plan):
     return workflow
 
 
-def recommend(catalog, intent):
+def recommend(catalog, intent, allowed=None):
     if not isinstance(intent, str) or intent not in INTENTS:
         raise ValueError("unknown_workflow_intent")
-    preferred = INTENTS[intent]
-    candidates = [preferred, *ALTERNATIVES.get(intent, ())]
+    return pick(catalog, INTENTS[intent], ALTERNATIVES.get(intent, ()), allowed)
+
+
+def pick(catalog, preferred, alternatives=(), allowed=None):
+    """The first installed and enabled candidate. Candidates outside the operator's risk
+    policy are dropped; when none remain, the policy's own workflows replace them in the
+    operator's order. A policy never falls back to a workflow it does not permit."""
+    candidates = [preferred, *alternatives]
+    if allowed is not None:
+        candidates = [name for name in candidates if name in allowed] or list(allowed)
     indexed = {row["workflow"]: row for row in catalog}
-    selected = next((indexed[name] for name in candidates if indexed[name]["installed"]
-                     and indexed[name]["enabled"]), indexed[preferred])
-    return dict(selected, preferred=preferred,
-                available=selected["installed"] and selected["enabled"])
+    usable = [name for name in candidates if indexed[name]["installed"] and indexed[name]["enabled"]]
+    return dict(indexed[(usable or candidates)[0]], preferred=preferred, available=bool(usable))
+
+
+def risk_allowed(project, paths):
+    """Workflows the operator permits for a task scoped to paths, or None when no rule applies.
+
+    Rules watch literal files of the operator's profile, so a misspelled or foreign path is
+    rejected rather than silently never matching. They match the enforced scope, never task
+    text. Each matching rule narrows the permitted set; the last match's order is preferred."""
+    policy = project.get("workflow_risk")
+    if policy is None:
+        return None
+
+    def names(value):
+        return (isinstance(value, list) and bool(value)
+                and all(isinstance(name, str) and name in GUIDE for name in value)
+                and len(set(value)) == len(value))
+
+    rules = policy.get("rules", []) if isinstance(policy, dict) else None
+    if (not isinstance(rules, list) or set(policy) - {"default", "rules"}
+            or "default" in policy and not names(policy["default"])
+            or any(not isinstance(rule, dict) or set(rule) != {"paths", "workflows"}
+                   or not isinstance(rule["paths"], list) or not rule["paths"]
+                   or not all(isinstance(path, str) for path in rule["paths"])
+                   or not names(rule["workflows"]) for rule in rules)):
+        raise ValueError("invalid_workflow_risk_policy")
+    if any(path not in project["allowed_paths"] for rule in rules for path in rule["paths"]):
+        raise ValueError("risk_rule_path_outside_profile")
+    allowed = policy.get("default")
+    for rule in rules:
+        if set(rule["paths"]).intersection(paths):
+            allowed = [name for name in rule["workflows"] if allowed is None or name in allowed]
+    if allowed == []:
+        raise ValueError("risk_policy_allows_no_workflow")
+    return allowed
 
 
 # These intents allow sequential implementation when richer orchestration is unavailable.
