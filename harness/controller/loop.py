@@ -49,6 +49,12 @@ class Policy:
     conditional_gates: tuple[ConditionalGate, ...] = ()
 
 
+def _literal_path(path):
+    parts = Path(path).parts
+    return (bool(parts) and not Path(path).is_absolute() and '..' not in parts
+            and '.git' not in Path(path.lower()).parts and str(Path(path)) == path)
+
+
 def _validate(p: Policy):
     if not p.routes or not p.gates or not p.allowed_paths:
         raise ValueError("routes, gates and allowed_paths must be nonempty")
@@ -62,8 +68,7 @@ def _validate(p: Policy):
     ):
         raise ValueError("invalid cost budget")
     for path in p.allowed_paths:
-        if (not Path(path).parts or Path(path).is_absolute() or '..' in Path(path).parts
-                or '.git' in Path(path.lower()).parts or str(Path(path)) != path):
+        if not _literal_path(path):
             raise ValueError("allowed_paths must contain literal relative filenames")
     names = {gate.name for gate in (*p.gates, p.reviewer)}
     for rule in p.conditional_gates:
@@ -194,6 +199,38 @@ def check_feedback(value):
     return feedback
 
 
+_REVIEW_SEVERITIES = ("low", "medium", "high", "critical")
+_REVIEW_DETAIL = ("category", "severity", "file", "line", "explanation", "candidate_sha")
+
+
+def review_detail(value):
+    """Validate the shape of a rejection; review_location() then checks it against the candidate."""
+    if not isinstance(value, dict) or set(value) != set(_REVIEW_DETAIL):
+        return None
+    path, line, explanation, sha = (value[key] for key in ("file", "line", "explanation", "candidate_sha"))
+    if (value["category"] not in _REVIEW_FINDINGS[1:] or value["severity"] not in _REVIEW_SEVERITIES
+            or not isinstance(path, str) or not 0 < len(path) <= 255 or not path.isprintable()
+            or not _literal_path(path) or type(line) is not int or not 0 < line < 2**31
+            or not isinstance(explanation, str) or not 0 < len(explanation) <= 240
+            or not explanation.isprintable() or explanation.strip() != explanation
+            or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha)):
+        return None
+    return {key: value[key] for key in _REVIEW_DETAIL}
+
+
+def review_location(git, base, detail):
+    """Accept only an existing line of a regular file that the candidate changed from base."""
+    sha, path = detail["candidate_sha"], os.fsencode(detail["file"])
+    if path not in git("diff", "--no-ext-diff", "--name-only", "--no-renames", "-z", base, sha).split(b"\0"):
+        return False
+    meta, _, name = git("ls-tree", "-z", sha, "--", detail["file"]).partition(b"\t")
+    fields = meta.split()
+    if name != path + b"\0" or len(fields) != 3 or fields[0] not in (b"100644", b"100755") or fields[1] != b"blob":
+        return False
+    text = git("cat-file", "blob", fields[2].decode())
+    return detail["line"] <= text.count(b"\n") + (bool(text) and not text.endswith(b"\n"))
+
+
 def _stop_reason(state):
     # A persisted native result also fences resume if the controller died before rollback.
     events = [e for e in state["events"] if e["attempt"] == state["attempt"]]
@@ -262,8 +299,14 @@ def _metrics(path):
     cost = data.get("cost")
     if type(cost) in (int, float) and 0 <= cost < 10**15 and math.isfinite(cost):
         result["cost"] = cost
-    if data.get("review_finding") in _REVIEW_FINDINGS:
-        result["review_finding"] = data["review_finding"]
+    finding = data.get("review_finding")
+    if "review_detail" in data:
+        # A malformed or inconsistent location invalidates the whole finding.
+        detail = review_detail(data["review_detail"])
+        if detail is not None and detail["category"] == finding:
+            result["review_finding"], result["review_detail"] = finding, detail
+    elif finding in _REVIEW_FINDINGS:
+        result["review_finding"] = finding
     diagnostic = native_diagnostic(data.get("native_diagnostic"))
     if diagnostic is not None:
         result["native_diagnostic"] = diagnostic
@@ -287,7 +330,7 @@ def _account(state, metrics):
                       if m["token_reports"][k] == m["dispatches"]} or None
 
 
-def _execute(folder, lock, state, cmd, cwd, role, seconds, *, extra_env=None):
+def _execute(folder, lock, state, cmd, cwd, role, seconds, *, extra_env=None, candidate=None):
     if _cancelled(folder, state):
         return "cancelled"
     if time.time() >= state["deadline"]:
@@ -332,6 +375,15 @@ def _execute(folder, lock, state, cmd, cwd, role, seconds, *, extra_env=None):
             metrics.pop("native_diagnostic", None)
     if metered:
         _account(state, metrics)
+    if role == "review":
+        detail = metrics.pop("review_detail", None)
+        if verdict != "pass" and detail is not None:
+            # Bind the reported location to the commit this controller built, not the reviewer's claim.
+            if detail["candidate_sha"] == candidate and review_location(
+                    lambda *args: _git(folder, folder / "clone", *args), state["base"], detail):
+                metrics["review_detail"] = detail
+            else:
+                metrics.pop("review_finding", None)
     if role == "review" and "review_finding" in metrics:
         state["review_finding"] = metrics["review_finding"]
     _event(folder, state, role + "_result", name=cmd.name, result=verdict,
@@ -416,8 +468,12 @@ def _receipt(state, policy):
             check["result"] = event.get("result", "no_result")
             if stage.endswith("_result") or stage == "gate_skipped":
                 diagnostic = native_diagnostic((event.get("metrics") or {}).get("native_diagnostic"))
-                if stage == "review_result" and event.get("result") != "pass" and diagnostic is not None:
-                    check["native_diagnostic"] = diagnostic
+                if stage == "review_result" and event.get("result") != "pass":
+                    if diagnostic is not None:
+                        check["native_diagnostic"] = diagnostic
+                    detail = review_detail((event.get("metrics") or {}).get("review_detail"))
+                    if detail is not None and detail["candidate_sha"] == attempt["candidate_sha"]:
+                        check["finding"] = detail
                 positions[number] += 1
         elif stage == "rollback":
             attempt["rollback_reason"] = event["reason"]
@@ -537,7 +593,7 @@ def _run(repo, folder, p, lock, cancel_file, contract):
                 if role == "review":
                     _admit(state, p.max_cost_usd)
                 inspect = _tree(folder, state, f"check-{state['attempt']}-{i}", commit)
-                verdict = _execute(folder, lock, state, check, inspect, role, p.step_seconds)
+                verdict = _execute(folder, lock, state, check, inspect, role, p.step_seconds, candidate=commit)
                 _git(folder, clone, "worktree", "remove", "--force", inspect)
                 if verdict != "pass":
                     event = state["events"][-1]
