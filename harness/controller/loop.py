@@ -17,6 +17,10 @@ import sys
 import tempfile
 import time
 
+if __name__ != "__main__":
+    # The standalone step supervisor (python -I loop.py) only launches already prepared argv.
+    from harness.controller import isolation
+
 
 @dataclasses.dataclass(frozen=True)
 class Gate:
@@ -47,6 +51,8 @@ class Policy:
     step_seconds: float = 60
     max_cost_usd: float | None = None
     conditional_gates: tuple[ConditionalGate, ...] = ()
+    isolation: str = "none"
+    runtimes: tuple[str, ...] = ()
 
 
 def _literal_path(path):
@@ -67,6 +73,7 @@ def _validate(p: Policy):
         type(p.max_cost_usd) not in (int, float) or not math.isfinite(p.max_cost_usd) or p.max_cost_usd < 0
     ):
         raise ValueError("invalid cost budget")
+    isolation.check_mode(p.isolation, p.runtimes)
     for path in p.allowed_paths:
         if not _literal_path(path):
             raise ValueError("allowed_paths must contain literal relative filenames")
@@ -330,7 +337,7 @@ def _account(state, metrics):
                       if m["token_reports"][k] == m["dispatches"]} or None
 
 
-def _execute(folder, lock, state, cmd, cwd, role, seconds, *, extra_env=None, candidate=None):
+def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_env=None, candidate=None):
     if _cancelled(folder, state):
         return "cancelled"
     if time.time() >= state["deadline"]:
@@ -346,7 +353,8 @@ def _execute(folder, lock, state, cmd, cwd, role, seconds, *, extra_env=None, ca
         private = Path(sandbox)
         (private / "home").mkdir(mode=0o700)
         (private / "tmp").mkdir(mode=0o700)
-        env = _env(private)
+        inside = Path(isolation.STEP) if jail else private
+        env = _env(inside)
         if extra_env:
             env.update(extra_env)
         env.update(HARNESS_ATTEMPT=str(state["attempt"]), HARNESS_FEEDBACK=state["reason"],
@@ -360,11 +368,12 @@ def _execute(folder, lock, state, cmd, cwd, role, seconds, *, extra_env=None, ca
                         for e in state["events"] if e["stage"] == "gate_result" and e["attempt"] == state["attempt"]]
             evidence_path = private / "gate-results.json"
             evidence_path.write_text(json.dumps(evidence))
-            env["HARNESS_GATE_RESULTS"] = str(evidence_path)
+            env["HARNESS_GATE_RESULTS"] = str(inside / evidence_path.name)
         metrics_path = private / "metrics.json"
         if metered:
-            env["HARNESS_METRICS_FILE"] = str(metrics_path)
-        spec = dict(argv=cmd.argv, env=env, cwd=str(cwd), markers=list(map(str, _markers(folder, state))),
+            env["HARNESS_METRICS_FILE"] = str(inside / metrics_path.name)
+        argv = isolation.command(*jail, cmd.argv, cwd, private) if jail else cmd.argv
+        spec = dict(argv=argv, env=env, cwd=str(cwd), markers=list(map(str, _markers(folder, state))),
                     deadline=deadline)
         result = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "_supervise"],
                                 input=json.dumps(spec), capture_output=True, text=True,
@@ -481,6 +490,8 @@ def _receipt(state, policy):
                 attempt["check_feedback"] = event["feedback"]
     result = dict(version=1, decision=state["status"], reason=state["reason"], base_sha=state["base"],
                   accepted_sha=state["commit"], policy_sha256=state["policy"], attempts=list(attempts.values()))
+    if policy.isolation != "none":
+        result["isolation"] = policy.isolation
     if state.get("task_contract") is not None:
         result["task_contract"] = {
             **state["task_contract"], "allowed_paths": list(policy.allowed_paths),
@@ -502,8 +513,11 @@ def _finish(folder, state, outcome, reason, *, policy=None):
     return state
 
 
-def _run(repo, folder, p, lock, cancel_file, contract):
+def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
     settings = dataclasses.asdict(p)
+    if p.isolation == "none":
+        settings.pop("isolation")
+        settings.pop("runtimes")  # Legacy profiles keep their original fingerprints.
     # Preserve fingerprints of jobs provisioned before metered admission was added.
     if p.max_cost_usd is None:
         settings.pop("max_cost_usd")
@@ -547,6 +561,13 @@ def _run(repo, folder, p, lock, cancel_file, contract):
         return _finish(folder, state, "cancelled", "cancelled", policy=p)
     if stop := _stop_reason(state):
         return _finish(folder, state, "exhausted", stop, policy=p)
+    jail = None
+    if p.isolation != "none":
+        try:
+            jail = (isolation.locate(p.isolation), runtimes)
+        except isolation.Unavailable as exc:
+            # Requested confinement is never replaced by bare execution.
+            return _finish(folder, state, "failed", "isolation_unavailable/" + str(exc), policy=p)
     if not clone.exists():
         # Clone into a fresh staging directory. Only the completed copy becomes visible.
         with tempfile.TemporaryDirectory(dir=scratch) as staging:
@@ -568,7 +589,7 @@ def _run(repo, folder, p, lock, cancel_file, contract):
         tree = _tree(folder, state, f"attempt-{state['attempt']}", state["base"])
         route = p.routes[index]
         feedback = None
-        verdict = _execute(folder, lock, state, route, tree, "executor", p.step_seconds)
+        verdict = _execute(folder, lock, state, route, tree, "executor", p.step_seconds, jail=jail)
         if verdict == "pass":
             commit, verdict = _candidate(folder, tree, state, p.allowed_paths)
         if verdict == "pass":
@@ -593,7 +614,8 @@ def _run(repo, folder, p, lock, cancel_file, contract):
                 if role == "review":
                     _admit(state, p.max_cost_usd)
                 inspect = _tree(folder, state, f"check-{state['attempt']}-{i}", commit)
-                verdict = _execute(folder, lock, state, check, inspect, role, p.step_seconds, candidate=commit)
+                verdict = _execute(folder, lock, state, check, inspect, role, p.step_seconds,
+                                   jail=jail, candidate=commit)
                 _git(folder, clone, "worktree", "remove", "--force", inspect)
                 if verdict != "pass":
                     event = state["events"][-1]
@@ -632,12 +654,16 @@ def run(repo: Path, run_dir: Path, policy: Policy, *, cancel_file: Path | None =
     repo, folder = Path(repo).resolve(strict=True), Path(run_dir).resolve()
     if folder == repo or repo in folder.parents or folder in repo.parents:
         raise ValueError("repository and state directory must be disjoint")
+    runtimes = ()
+    if policy.isolation != "none":
+        runtimes = isolation.mounts(policy.runtimes, (repo, folder, folder.parent, Path(__file__).resolve().parents[2]))
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = os.open(folder, os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            return _run(repo, folder, policy, lock, str(Path(cancel_file).resolve()) if cancel_file else None, contract)
+            return _run(repo, folder, policy, lock, str(Path(cancel_file).resolve()) if cancel_file else None,
+                        contract, runtimes)
         except (BudgetExpired, CostStop, subprocess.SubprocessError) as exc:
             if not (folder / "state.json").exists():
                 raise
