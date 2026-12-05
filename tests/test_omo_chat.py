@@ -2,11 +2,13 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import pwd
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -24,7 +26,7 @@ log = home / "trace"
 def emit(data):
     print(json.dumps(data), flush=True)
 with log.open("a") as out:
-    out.write(json.dumps({"argv":sys.argv[1:], "cwd":os.getcwd(), "pgid":os.getpgrp(), "secret_present":"PRODUCTION_KEY" in os.environ})+"\n")
+    out.write(json.dumps({"argv":sys.argv[1:], "cwd":os.getcwd(), "pgid":os.getpgrp(), "secret_present":"PRODUCTION_KEY" in os.environ, "user":os.environ.get("USER")})+"\n")
 if mode=="eperm":
     print("mkdir: operation not permitted", home/".omo"/"agent", file=sys.stderr)
     sys.exit(1)
@@ -288,6 +290,33 @@ class OmoChatTests(unittest.TestCase):
         self.assertEqual(sum("argv" in row for row in trace), 1)
         self.assertEqual([row.get("type") for row in trace].count("prompt"), 1)
         self.assertIn("--no-model-fallback", trace[0]["argv"])
+
+    def test_child_user_comes_from_os_uid_not_parent(self):
+        with patch.dict(os.environ, USER="forged-parent"):
+            self.assertEqual(self.query("ok"), "READY")
+            (self.home/"trace").unlink()
+            with patch.object(omo_chat.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="uid-user")) as lookup:
+                self.assertEqual(self.query("ok", True), "READY")
+        lookup.assert_called_once_with(os.getuid())
+        startup = self.trace()[0]
+        self.assertEqual(startup["user"], "uid-user")
+        self.assertFalse(startup["secret_present"])
+
+    def test_child_user_matches_real_passwd_entry(self):
+        with patch.dict(os.environ, USER="forged-parent"):
+            self.assertEqual(self.query("ok"), "READY")
+        startup = self.trace()[0]
+        self.assertEqual(startup["user"], pwd.getpwuid(os.getuid()).pw_name)
+        self.assertNotEqual(startup["user"], "forged-parent")
+        self.assertFalse(startup["secret_present"])
+
+    def test_missing_passwd_entry_omits_user_and_keeps_protocol(self):
+        with patch.dict(os.environ, USER="forged-parent"), \
+                patch.object(omo_chat.pwd, "getpwuid", side_effect=KeyError(os.getuid())):
+            self.assertEqual(self.query("ok"), "READY")
+        startup, *commands = self.trace()
+        self.assertIsNone(startup["user"])
+        self.assertIn("prompt", [c["type"] for c in commands])
 
     def test_installed_package_profile_fallback(self):
         self.env.stop()
