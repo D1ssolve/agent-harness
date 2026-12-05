@@ -158,6 +158,33 @@ def _supervise(spec):
 
 TOKEN_FIELDS = ("input", "output", "cacheRead", "cacheWrite", "total")
 
+# Protocol/adapter classifications only. Never retain arbitrary error strings.
+_NATIVE_ERROR_CODES = frozenset({
+    "omo_missing", "native_home_missing", "unsafe_working_directory",
+    "native_default_model_missing", "unsupported_rpc", "unsupported_dialogue_rpc",
+    "native_model_mismatch", "operator_input_required", "unsafe_permission_preset",
+    "native_profile_write_denied", "native_workflow_unavailable",
+    "native_invocation_unconfirmed", "native_turn_budget", "native_workflow_stopped",
+    "native_plan_missing", "native_answer_rejected", "native_question_closed",
+    "invalid_native_question", "unexpected_native_skill", "unexpected_auxiliary_tool",
+    "native_retry_requested", "rpc_eof", "rpc_deadline", "rpc_frame_limit",
+    "rpc_rejected_prompt", "provider_auth_required", "provider_auth", "provider_quota",
+    "provider_rate_limit", "provider_network", "provider_context_limit",
+    "provider_invalid_request", "provider_provider_unavailable", "provider_turn_failed",
+    "native_path_missing", "native_permission_denied", "native_runtime_error",
+    "native_unknown_error",
+})
+
+
+def native_diagnostic(value):
+    if not isinstance(value, dict):
+        return None
+    code, dispatched = value.get("code"), value.get("prompt_attempted")
+    if not isinstance(code, str) or code not in _NATIVE_ERROR_CODES or type(dispatched) is not bool:
+        return None
+    return {"code": code, "prompt_attempted": dispatched}
+
+
 
 def _metrics(path):
     try:
@@ -182,6 +209,9 @@ def _metrics(path):
         result["cost"] = cost
     if data.get("review_finding") in ("none", "correctness", "scope", "test_coverage", "performance"):
         result["review_finding"] = data["review_finding"]
+    diagnostic = native_diagnostic(data.get("native_diagnostic"))
+    if diagnostic is not None:
+        result["native_diagnostic"] = diagnostic
     route = data.get("route")
     if isinstance(route, dict) and all(isinstance(route.get(k), str) and
             re.fullmatch(r"[a-zA-Z0-9_./:@+-]{1,160}", route[k]) for k in ("provider", "model")):
@@ -239,6 +269,8 @@ def _execute(folder, lock, state, cmd, cwd, role, seconds, *, extra_env=None):
                                 pass_fds=(lock,), env=_env(folder))
         verdict = result.stdout.strip() if result.returncode == 0 else "launch_error"
         metrics = _metrics(metrics_path) if metered else {}
+        if verdict == "pass":
+            metrics.pop("native_diagnostic", None)
     if metered:
         _account(state, metrics)
     if role == "review" and "review_finding" in metrics:
@@ -315,10 +347,16 @@ def _receipt(state, policy):
             attempt["candidate_sha"] = event["sha"]
         elif stage in ("executor", "executor_result"):
             attempt["executor"]["result"] = event.get("result", "no_result")
+            diagnostic = native_diagnostic((event.get("metrics") or {}).get("native_diagnostic"))
+            if stage == "executor_result" and event.get("result") != "pass" and diagnostic is not None:
+                attempt["executor"]["native_diagnostic"] = diagnostic
         elif stage in ("gate", "review", "gate_result", "review_result"):
             check = attempt["checks"][positions[number]]
             check["result"] = event.get("result", "no_result")
             if stage.endswith("_result"):
+                diagnostic = native_diagnostic((event.get("metrics") or {}).get("native_diagnostic"))
+                if stage == "review_result" and event.get("result") != "pass" and diagnostic is not None:
+                    check["native_diagnostic"] = diagnostic
                 positions[number] += 1
         elif stage == "rollback":
             attempt["rollback_reason"] = event["reason"]

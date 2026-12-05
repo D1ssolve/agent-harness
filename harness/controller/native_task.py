@@ -7,6 +7,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from harness.controller.loop import native_diagnostic
 from harness.omo.omo_chat import OmoChatError, ask
 
 
@@ -65,7 +66,10 @@ def run(spec, folder=None):
             plan=spec.get("plan"), tool_names=spec.get("tools"), route_info=route, timeout=timeout,
             channel=channel, keep_open=spec.get("keep_open", False))
     except OmoChatError as error:
-        print(error.code, file=sys.stderr)
+        value = {"code": error.code, "prompt_attempted": error.dispatched}
+        diagnostic = native_diagnostic(value) or {**value, "code": "native_unknown_error"}
+        metrics["native_diagnostic"] = diagnostic
+        print(diagnostic["code"], file=sys.stderr)
         return {"native_workflow_unavailable": 30, "native_invocation_unconfirmed": 31,
                 "operator_input_required": 32, "native_turn_budget": 33, "native_workflow_stopped": 34,
                 "native_plan_missing": 35, "native_profile_write_denied": 36,

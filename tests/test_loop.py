@@ -9,7 +9,8 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from harness.controller.loop import Gate, Policy, Route, cancel, run, status
+from harness.controller.loop import Gate, Policy, Route, cancel, native_diagnostic, run, status
+from test_omo_chat import FAKE
 
 
 def python(source):
@@ -112,6 +113,47 @@ class LoopTests(unittest.TestCase):
         self.assertIsNone(attempt["candidate_sha"])
         self.assertEqual(attempt["executor"]["result"], "exit_36")
         self.assertEqual([c["result"] for c in attempt["checks"]], ["not_run", "not_run"])
+
+    def test_native_provider_failure_is_reported_without_raw_text(self):
+        account = self.root / "account"
+        settings = account / ".omo" / "agent" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({"defaultProvider": "fixture", "defaultModel": "chat"}))
+        (account / "case").write_text("error")
+        binary = self.root / "omo"
+        binary.write_text("#!" + sys.executable + "\n" + FAKE)
+        binary.chmod(0o700)
+        spec = self.root / "spec.json"
+        spec.write_text(json.dumps({"task": "Change value to 42", "files": ["value"],
+                                    "home": str(account), "binary": str(binary)}))
+        adapter = Path(__file__).resolve().parents[1] / "harness/controller/native_task.py"
+        route = Route("omo-native-direct", (sys.executable, "-I", str(adapter), str(spec)))
+        state = self.run_job(routes=(route,), max_attempts=1)
+        self.assertEqual(state["reason"], "attempt_budget/exit_21")
+        attempt = state["verification_receipt"]["attempts"][0]
+        self.assertEqual(attempt["executor"]["native_diagnostic"],
+                         {"code": "provider_quota", "prompt_attempted": True})
+        self.assertEqual([c["result"] for c in attempt["checks"]], ["not_run", "not_run"])
+        self.assertNotIn("SENSITIVE", (self.folder / "state.json").read_text())
+
+        self.folder = self.root / "review-failure"
+        state = self.run_job(reviewer=Gate("omo-diff-review", route.argv), max_attempts=1)
+        attempt = state["verification_receipt"]["attempts"][0]
+        self.assertEqual(attempt["executor"]["result"], "pass")
+        self.assertNotIn("native_diagnostic", attempt["executor"])
+        self.assertEqual(attempt["checks"][1],
+                         {"role": "review", "name": "omo-diff-review", "result": "exit_21",
+                          "native_diagnostic": {"code": "provider_quota", "prompt_attempted": True}})
+        self.assertIsNone(state["commit"])
+        self.assertNotIn("SENSITIVE", (self.folder / "state.json").read_text())
+
+    def test_native_diagnostic_rejects_unknown_and_drops_untrusted_fields(self):
+        self.assertIsNone(native_diagnostic({"code": "SENSITIVE raw text", "prompt_attempted": True}))
+        self.assertIsNone(native_diagnostic({"code": ["provider_quota"], "prompt_attempted": True}))
+        self.assertIsNone(native_diagnostic({"code": "provider_auth", "prompt_attempted": 1}))
+        self.assertEqual(native_diagnostic({"code": "native_profile_write_denied",
+                                            "prompt_attempted": False, "raw": "SENSITIVE"}),
+                         {"code": "native_profile_write_denied", "prompt_attempted": False})
 
     def test_each_gate_reads_a_clean_commit(self):
         mutate = Gate("mutate", python("from pathlib import Path; Path('value').unlink()"))
