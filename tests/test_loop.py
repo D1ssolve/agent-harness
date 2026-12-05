@@ -119,7 +119,7 @@ class LoopTests(unittest.TestCase):
         settings = account / ".omo" / "agent" / "settings.json"
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps({"defaultProvider": "fixture", "defaultModel": "chat"}))
-        (account / "case").write_text("error")
+        (account / "case").write_text("auth")
         binary = self.root / "omo"
         binary.write_text("#!" + sys.executable + "\n" + FAKE)
         binary.chmod(0o700)
@@ -128,22 +128,34 @@ class LoopTests(unittest.TestCase):
                                     "home": str(account), "binary": str(binary)}))
         adapter = Path(__file__).resolve().parents[1] / "harness/controller/native_task.py"
         route = Route("omo-native-direct", (sys.executable, "-I", str(adapter), str(spec)))
-        state = self.run_job(routes=(route,), max_attempts=1)
-        self.assertEqual(state["reason"], "attempt_budget/exit_21")
+        state = self.run_job(routes=(route,), max_attempts=3)
+        self.assertEqual((state["reason"], state["attempt"]), ("native_stop/provider_auth", 1))
+        self.assertEqual(state["metering"]["dispatches"], 1)
         attempt = state["verification_receipt"]["attempts"][0]
         self.assertEqual(attempt["executor"]["native_diagnostic"],
-                         {"code": "provider_quota", "prompt_attempted": True})
+                         {"code": "provider_auth", "prompt_attempted": True})
         self.assertEqual([c["result"] for c in attempt["checks"]], ["not_run", "not_run"])
         self.assertNotIn("SENSITIVE", (self.folder / "state.json").read_text())
 
+        # Recreate a crash just after the executor result was persisted.
+        state["status"] = "running"
+        state["events"] = [e for e in state["events"] if e["stage"] not in ("rollback", "exhausted")]
+        state.pop("verification_receipt")
+        (self.folder / "state.json").write_text(json.dumps(state))
+        resumed = self.run_job(routes=(route,), max_attempts=3)
+        self.assertEqual((resumed["reason"], resumed["attempt"]), ("native_stop/provider_auth", 1))
+        self.assertEqual(resumed["metering"]["dispatches"], 1)
+
         self.folder = self.root / "review-failure"
-        state = self.run_job(reviewer=Gate("omo-diff-review", route.argv), max_attempts=1)
+        state = self.run_job(reviewer=Gate("omo-diff-review", route.argv), max_attempts=3)
+        self.assertEqual((state["reason"], state["attempt"]), ("native_stop/provider_auth", 1))
+        self.assertEqual(state["metering"]["dispatches"], 2)
         attempt = state["verification_receipt"]["attempts"][0]
         self.assertEqual(attempt["executor"]["result"], "pass")
         self.assertNotIn("native_diagnostic", attempt["executor"])
         self.assertEqual(attempt["checks"][1],
                          {"role": "review", "name": "omo-diff-review", "result": "exit_21",
-                          "native_diagnostic": {"code": "provider_quota", "prompt_attempted": True}})
+                          "native_diagnostic": {"code": "provider_auth", "prompt_attempted": True}})
         self.assertIsNone(state["commit"])
         self.assertNotIn("SENSITIVE", (self.folder / "state.json").read_text())
 
@@ -154,6 +166,30 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(native_diagnostic({"code": "native_profile_write_denied",
                                             "prompt_attempted": False, "raw": "SENSITIVE"}),
                          {"code": "native_profile_write_denied", "prompt_attempted": False})
+
+    def test_stops_after_two_identical_failed_checks(self):
+        setting = Gate("reject", python("print('SENSITIVE'); exit(1)"))
+        s = self.run_job(gates=(setting,), max_attempts=3)
+        self.assertEqual((s["status"], s["reason"], s["attempt"]),
+                         ("exhausted", "repeated_failure/gate/reject/exit_1", 2))
+        attempts = s["verification_receipt"]["attempts"]
+        expected = {"stage":"gate", "check":"reject", "result":"exit_1"}
+        self.assertEqual([a["check_feedback"] for a in attempts], [expected, expected])
+        self.assertNotIn("SENSITIVE", (self.folder / "state.json").read_text())
+        self.assertFalse((self.folder / "attempt-2").exists())
+
+    def test_only_structured_review_feedback_reaches_retry(self):
+        reject = Gate("review", python("import os; from pathlib import Path;"
+            """Path(os.environ['HARNESS_METRICS_FILE']).write_text('{"review_finding":"correctness","raw":"SENSITIVE"}');"""
+            "exit(1)"))
+        improve = Route("second", python("import json,os; from pathlib import Path;"
+            "assert json.loads(os.environ['HARNESS_CHECK_FEEDBACK']) == "
+            "{'stage':'review','check':'review','result':'exit_1','finding':'correctness'};"
+            "assert Path('value').read_text() == '0'; Path('value').write_text('42')"))
+        s = self.run_job(routes=(self.policy.routes[0], improve), reviewer=reject, max_attempts=3)
+        self.assertEqual((s["status"], s["reason"], s["attempt"]),
+                         ("exhausted", "repeated_failure/review/review/exit_1", 2))
+        self.assertNotIn("SENSITIVE", (self.folder / "state.json").read_text())
 
     def test_each_gate_reads_a_clean_commit(self):
         mutate = Gate("mutate", python("from pathlib import Path; Path('value').unlink()"))

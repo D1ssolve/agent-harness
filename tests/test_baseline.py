@@ -29,8 +29,13 @@ class NativeBaselineTests(unittest.TestCase):
             binary.write_text("#!" + sys.executable + "\n" + FAKE)
             binary.chmod(0o700)
 
-            for case, expected in (("baseline_accept", "accepted"), ("baseline_reject", "exhausted")):
+            for case, expected in (("baseline_accept", "accepted"), ("baseline_reject", "exhausted"),
+                                   ("baseline_repair", "accepted")):
                 with self.subTest(case=case):
+                    repairing = case == "baseline_repair"
+                    if repairing:
+                        spec = json.loads(profile.read_text())
+                        profile.write_text(json.dumps({**spec, "native_baseline_attempts": 3}))
                     (home / "case").write_text(case)
                     (home / "trace").write_text("")
                     with patch.dict(os.environ, HARNESS_OMO_BIN=str(binary), HARNESS_OMO_HOME=str(home)):
@@ -43,23 +48,32 @@ class NativeBaselineTests(unittest.TestCase):
                     self.assertEqual(job["status"], expected, job.get("reason"))
                     trace = [json.loads(line) for line in (home / "trace").read_text().splitlines()]
                     starts = [t for t in trace if "argv" in t]
-                    self.assertEqual(len(starts), 2)
-                    self.assertNotIn("--no-tools", starts[0]["argv"])
-                    self.assertIn("--no-tools", starts[1]["argv"])
-                    self.assertNotEqual(starts[0]["cwd"], starts[1]["cwd"])
-                    self.assertNotEqual(starts[0]["pgid"], starts[1]["pgid"])
+                    self.assertEqual(len(starts), 3 if repairing else 2)
+                    self.assertNotIn("--no-tools", starts[-2]["argv"])
+                    self.assertIn("--no-tools", starts[-1]["argv"])
+                    self.assertNotEqual(starts[-2]["cwd"], starts[-1]["cwd"])
+                    self.assertNotEqual(starts[-2]["pgid"], starts[-1]["pgid"])
                     requests = [t["message"] for t in trace if t.get("type") == "prompt"]
-                    self.assertEqual(len(requests), 2)
-                    payload = json.loads(requests[1].splitlines()[-1])
+                    self.assertEqual(len(requests), len(starts))
+                    self.assertNotIn("previous_check", json.loads(requests[0].splitlines()[-1]))
+                    if repairing:
+                        feedback = {"stage":"gate", "check":"arithmetic-form", "result":"exit_1"}
+                        self.assertEqual(json.loads(requests[1].splitlines()[-1])["previous_check"], feedback)
+                        receipt = job["verification_receipt"]
+                        first, second = receipt["attempts"]
+                        self.assertEqual(first["check_feedback"], feedback)
+                        self.assertEqual(receipt["accepted_sha"], second["candidate_sha"])
+                        self.assertNotEqual(first["candidate_sha"], receipt["accepted_sha"])
+                    payload = json.loads(requests[-1].splitlines()[-1])
                     self.assertIn("+func Sum", payload["diff"])
                     self.assertEqual([(c["name"], c["result"]) for c in payload["checks"]],
                                      [(k, "pass") for k in ("arithmetic-form", "build", "unit", "static-analysis")])
                     self.assertEqual(job["review_finding"], "none" if expected == "accepted" else "correctness")
                     self.assertEqual(bool(job["commit"]), expected == "accepted")
-                    self.assertEqual(job["usage"]["total"], 14)
+                    self.assertEqual(job["usage"]["total"], 7 * len(starts))
                     state = json.loads((control / "runs" / job["run_id"] / "run/state.json").read_text())
                     routes = [e["metrics"]["route"] for e in state["events"]
                               if e["stage"] in ("executor_result", "review_result")]
-                    self.assertEqual(routes, [{"provider":"fixture","model":"chat"}] * 2)
+                    self.assertEqual(routes, [{"provider":"fixture","model":"chat"}] * len(starts))
                     self.assertIsNone(job["cost"])
                     self.assertEqual((repo / "calc.go").read_text(), demo.BASE)

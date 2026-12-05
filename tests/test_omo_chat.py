@@ -47,9 +47,16 @@ for line in sys.stdin:
               "model":{"provider":"fixture","id":"wrong" if mode=="mismatch" else "chat"}}
     elif name=="set_permission_preset": preset=cmd["permissionPreset"]
     elif name=="prompt":
-        if mode in ("baseline_accept", "baseline_reject") and "--no-tools" not in sys.argv:
+        if mode.startswith("baseline_") and "--no-tools" not in sys.argv:
             source = Path("calc.go")
-            source.write_text(source.read_text().replace("a - b", "a + b"))
+            if mode == "baseline_repair":
+                feedback = json.loads(cmd["message"].splitlines()[-1]).get("previous_check")
+                if feedback:
+                    assert feedback == {"stage":"gate","check":"arithmetic-form","result":"exit_1"}
+                replacement = "a + b" if feedback else "a + b + 0"
+            else:
+                replacement = "a + b"
+            source.write_text(source.read_text().replace("a - b", replacement))
         if cmd["message"].startswith("/goal "):
             emit({"type":"command_invocation", "command":goal})
         if cmd["message"].startswith("$ultrawork ") and mode!="unconfirmed":
@@ -72,8 +79,8 @@ for line in sys.stdin:
                 time.sleep(5)
         if mode=="hang": time.sleep(30)
         if mode=="retry": emit({"type":"auto_retry_start"})
-        if mode=="error": emit({"type":"message_end","message":{"role":"assistant","stopReason":"error",
-            "providerDiagnostic":{"category":"quota"},"errorMessage":"SENSITIVE"}})
+        if mode in ("error", "auth"): emit({"type":"message_end","message":{"role":"assistant","stopReason":"error",
+            "providerDiagnostic":{"category":"quota" if mode=="error" else "auth"},"errorMessage":"SENSITIVE"}})
         if mode=="tool": emit({"type":"tool_execution_start"})
         emit({"type":"extension_ui_request","method":"notify"})
         emit({"type":"agent_start"})
@@ -83,7 +90,7 @@ for line in sys.stdin:
     elif name=="get_last_assistant_text":
         text = "READY"
         if mode.startswith("baseline_") and "--no-tools" in sys.argv:
-            passed = mode == "baseline_accept"
+            passed = mode in ("baseline_accept", "baseline_repair")
             text = json.dumps({"approved":passed,"finding":"none" if passed else "correctness"})
         data = {"text":text}
     elif name=="get_session_stats": data={"tokens":{"total":7,"input":4,"output":3}}
