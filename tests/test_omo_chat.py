@@ -44,8 +44,9 @@ for line in sys.stdin:
                 for mode_name in ("ulw-plan","ulw-execute","mass-ulw")]
         data={"commands":[] if mode=="missing" else [goal,skill,*skills]}
     elif name=="get_state":
-        data={"effectivePermissionPreset":preset, "permissionPresetStatus":"applied",
-              "model":{"provider":"fixture","id":"wrong" if mode=="mismatch" else "chat"}}
+        data={"effectivePermissionPreset":preset, "permissionPresetStatus":"applied"}
+        if mode!="nomodel":
+            data["model"]={"provider":"other" if mode=="mismatch" else "fixture","id":"wrong" if mode=="mismatch" else "chat"}
     elif name=="set_permission_preset": preset=cmd["permissionPreset"]
     elif name=="prompt":
         last_prompt = cmd["message"]
@@ -243,8 +244,7 @@ class OmoChatTests(unittest.TestCase):
                 worker.wait(timeout=2)
 
     def test_error_categories_and_side_effect_uncertainty(self):
-        for mode, code, sent in (("mismatch","native_model_mismatch",False),
-                                ("eperm","native_profile_write_denied",False),
+        for mode, code, sent in (("eperm","native_profile_write_denied",False),
                                 ("retry","native_retry_requested",True),
                                 ("error","provider_quota",True),
                                 ("tool","unexpected_auxiliary_tool",True)):
@@ -253,6 +253,41 @@ class OmoChatTests(unittest.TestCase):
             self.assertEqual(err.exception.code,code)
             self.assertEqual(err.exception.dispatched,sent)
             self.assertNotIn("SENSITIVE",str(err.exception))
+
+    def test_reported_route_is_receipt_only(self):
+        for mode, expected in (("mismatch", {"provider":"other","model":"wrong"}), ("nomodel", {})):
+            with self.subTest(mode=mode):
+                route = {}
+                self.assertEqual(self.query(mode, route_info=route), "READY")
+                self.assertEqual(route, expected)
+
+    def test_no_route_flags_with_empty_or_absent_settings(self):
+        settings = self.home/".omo"/"agent"/"settings.json"
+        for content in ("{}", None):
+            for engineering in (False, True):
+                with self.subTest(settings=content, engineering=engineering):
+                    if content is None:
+                        settings.unlink(missing_ok=True)
+                    else:
+                        settings.write_text(content)
+                    (self.home/"trace").unlink(missing_ok=True)
+                    route = {}
+                    self.assertEqual(self.query("ok", engineering, route_info=route), "READY")
+                    argv = self.trace()[0]["argv"]
+                    self.assertNotIn("--provider", argv)
+                    self.assertNotIn("--model", argv)
+                    self.assertIn("--no-model-fallback", argv)
+                    self.assertEqual(route, {"provider":"fixture","model":"chat"})
+
+    def test_auth_failure_stops_once_without_fallback(self):
+        with self.assertRaises(omo_chat.OmoChatError) as err:
+            self.query("auth", True)
+        self.assertEqual(err.exception.code, "provider_auth")
+        self.assertTrue(err.exception.dispatched)
+        trace = self.trace()
+        self.assertEqual(sum("argv" in row for row in trace), 1)
+        self.assertEqual([row.get("type") for row in trace].count("prompt"), 1)
+        self.assertIn("--no-model-fallback", trace[0]["argv"])
 
     def test_installed_package_profile_fallback(self):
         self.env.stop()
