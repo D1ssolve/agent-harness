@@ -43,7 +43,9 @@ def review(spec, usage, route):
               '"performance"), severity ("low", "medium", "high" or "critical"), file (a path changed in the diff), '
               'line (1-based line number of the problem in the candidate version of that file) and explanation '
               '(one sentence, at most 240 characters).\n' + request)
-    result = json.loads(ask(prompt, cwd=Path.cwd(), usage=usage, supervised=True, route_info=route))
+    # Non-engineering: OmO runs in its own new empty directory, never this checkout.
+    result = json.loads(ask(prompt, cwd=Path.cwd(), usage=usage, supervised=True, route_info=route,
+                            block_mcp=spec.get("native_block_mcp") is True))
     if not isinstance(result, dict) or type(result.get("approved")) is not bool:
         raise ValueError("invalid_review")
     if result["approved"]:
@@ -85,7 +87,8 @@ def propose(request, spec, usage, route, timeout):
         "properties": {path: {"type": "string"} for path in files}})
     prompt = json.dumps(request, ensure_ascii=False).replace("$", r"\u0024")
     # Non-engineering: an empty cwd, no tools, no context files, the route OmO selects.
-    text = ask(prompt, cwd=Path.cwd(), usage=usage, supervised=True, route_info=route, timeout=timeout)
+    text = ask(prompt, cwd=Path.cwd(), usage=usage, supervised=True, route_info=route, timeout=timeout,
+               block_mcp=spec.get("native_block_mcp") is True)
     replacements = proposal_replacements(text, files)
     Path(output).write_text(json.dumps(replacements, ensure_ascii=False), encoding="utf-8")
 
@@ -94,6 +97,10 @@ def run(spec, folder=None):
     os.environ.update(HARNESS_OMO_HOME=spec["home"], HARNESS_OMO_BIN=spec["binary"])
     channel = folder if spec.get("interactive") else None
     proposal = spec.get("proposal_only") is True
+    block_mcp = spec.get("native_block_mcp") is True
+    if block_mcp and (channel or "worktree_binding" in spec):
+        # The MCP overlay is written only into a disposable candidate, never a bound or live worktree.
+        return 28
     request = {"task": spec["task"], "writable_files": spec["files"],
                "instructions": PROPOSAL_INSTRUCTIONS if proposal else
                "Follow the requested workflow in this checkout. Leave build, tests and review to the controller."}
@@ -139,7 +146,7 @@ def run(spec, folder=None):
             return 0
         ask(json.dumps(request, ensure_ascii=False), cwd=Path.cwd(), engineering=True, usage=usage, workflow=spec.get("workflow", "direct"),
             plan=spec.get("plan"), tool_names=spec.get("tools"), route_info=route, timeout=timeout,
-            channel=channel, keep_open=spec.get("keep_open", False))
+            channel=channel, keep_open=spec.get("keep_open", False), block_mcp=block_mcp)
     except OmoChatError as error:
         value = {"code": error.code, "prompt_attempted": error.dispatched}
         diagnostic = native_diagnostic(value) or {**value, "code": "native_unknown_error"}

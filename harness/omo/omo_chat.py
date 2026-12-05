@@ -16,6 +16,13 @@ from .native import Native, NativeError
 from . import workflows, dialogue
 
 
+# Operator opt-in only: trusted project settings that keep OmO's builtin MCP extension unloaded.
+BLOCK_MCP_SETTINGS = b'{"disabledBuiltinExtensions":["mcp"]}\n'
+# Any existing root entry OmO or a sibling agent could trust once --approve is set.
+TRUSTED_ROOT_ENTRIES = (".omo", ".pi", ".claude", ".mcp.json", ".agents", ".codex", ".cursor", ".gemini",
+                        ".opencode", "opencode.json", ".vscode")
+
+
 class OmoChatError(RuntimeError):
     def __init__(self, code, *, dispatched=False):
         self.code = code
@@ -26,7 +33,8 @@ class OmoChatError(RuntimeError):
 class _AccountTurn(Native):
     """Use the native account store in place. Reuse classic RPC framing and deadlines."""
 
-    def __init__(self, cwd, timeout, engineering, workflow="direct", tool_names=None, supervised=False, channel=None):
+    def __init__(self, cwd, timeout, engineering, workflow="direct", tool_names=None, supervised=False, channel=None,
+                 block_mcp=False):
         profile_file = Path(__file__).resolve().with_name("omo_profile.json")
         profile = json.loads(profile_file.read_text()) if profile_file.exists() else {}
         binary = os.environ.get("HARNESS_OMO_BIN") or profile.get("binary") or shutil.which("omo")
@@ -42,6 +50,7 @@ class _AccountTurn(Native):
         self.supervised = engineering or supervised
         self.workflow = workflow
         self.tool_names = tool_names or workflows.BASE_TOOLS
+        self.block_mcp = block_mcp
         self.invoked = False
         self.idle = False
         self.turns = 0
@@ -74,10 +83,15 @@ class _AccountTurn(Native):
             tools = list(self.tool_names)
             if self.channel:
                 tools += ["ask_user_question", "request_user_input"]
+            if self.block_mcp:
+                tools = [tool for tool in tools if tool != "tool_search" and not tool.startswith("mcp")]
             args += ["--tools", ",".join(tools), "--permission", "external_directory=deny"]
+            if self.block_mcp:
+                # --approve trusts only the controller-owned overlay; ask() refused every other root config.
+                args += ["--no-context-files", "--no-nested-agents", "--approve"]
         else:
             args += ["--no-tools", "--system-prompt", "Answer the supplied message directly.",
-                     "--no-context-files", "--no-approve",
+                     "--no-context-files", "--approve" if self.block_mcp else "--no-approve",
                      "--no-nested-agents", "--permission-preset", "read-only"]
         self.process = subprocess.Popen(args, env=env, cwd=self.folder, stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=not self.supervised)
@@ -110,6 +124,8 @@ class _AccountTurn(Native):
             permitted = {"auto", "read-only", "accept-edits", "ask"} if self.engineering else {"read-only"}
             if state.get("effectivePermissionPreset") not in permitted or state.get("permissionPresetStatus") != "applied":
                 raise NativeError("unsafe_permission_preset")
+            if self.block_mcp and not _mcp_absent(self.command("get_commands").get("commands")):
+                raise NativeError("native_mcp_not_blocked")
         except BaseException as exc:
             self.close()
             if isinstance(exc, NativeError) and str(exc) == "rpc_eof" and self.storage_denied:
@@ -313,15 +329,94 @@ class _AccountTurn(Native):
 
 
 
+def _mcp_absent(rows):
+    """Fail closed: any unreadable row or a builtin mcp command means the overlay did not apply."""
+    if not isinstance(rows, list):
+        return False
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        name, info = row.get("name"), row.get("sourceInfo")
+        if (not isinstance(name, str) or name == "mcp" or name.startswith("mcp:")
+                or isinstance(info, dict) and info.get("path") == "<builtin:mcp>"):
+            return False
+    return True
+
+
+def _install_overlay(work):
+    """Refuse any existing trust-bearing root entry (symlinks included), then create only .omo/settings.json."""
+    root = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for name in TRUSTED_ROOT_ENTRIES:
+            try:
+                os.stat(name, dir_fd=root, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            raise NativeError("native_overlay_collision")
+        os.mkdir(".omo", 0o700, dir_fd=root)
+        folder = os.open(".omo", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+        try:
+            directory = os.fstat(folder)
+            try:
+                fd = os.open("settings.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+            except OSError:
+                os.rmdir(".omo", dir_fd=root)
+                raise
+            with os.fdopen(fd, "wb") as out:
+                out.write(BLOCK_MCP_SETTINGS)
+                settings = os.fstat(out.fileno())
+        finally:
+            os.close(folder)
+        return directory.st_dev, directory.st_ino, settings.st_dev, settings.st_ino
+    finally:
+        os.close(root)
+
+
+def _remove_overlay(work, identity):
+    """After OmO exits, unlink only our unchanged settings and an emptied .omo; keep and report anything else."""
+    root = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            folder = os.open(".omo", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+        except OSError:
+            raise NativeError("native_overlay_tampered") from None
+        try:
+            here = os.fstat(folder)
+            if (here.st_dev, here.st_ino) != identity[:2]:
+                raise NativeError("native_overlay_tampered")
+            try:
+                fd = os.open("settings.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+            except OSError:
+                raise NativeError("native_overlay_tampered") from None
+            with os.fdopen(fd, "rb") as source:
+                stat = os.fstat(source.fileno())
+                unchanged = ((stat.st_dev, stat.st_ino) == identity[2:] and stat.st_nlink == 1
+                             and source.read(len(BLOCK_MCP_SETTINGS) + 1) == BLOCK_MCP_SETTINGS)
+            entry = os.stat("settings.json", dir_fd=folder, follow_symlinks=False)
+            if not unchanged or (entry.st_dev, entry.st_ino) != identity[2:]:
+                raise NativeError("native_overlay_tampered")
+            os.unlink("settings.json", dir_fd=folder)
+            if os.listdir(folder):
+                # New artifacts stay on disk for the controller's scope checks.
+                return
+        finally:
+            os.close(folder)
+        os.rmdir(".omo", dir_fd=root)
+    finally:
+        os.close(root)
+
+
 def ask(prompt: str, *, cwd: Path, timeout: float = 180, engineering: bool = False, usage=None,
         workflow="direct", plan=None, tool_names=None, supervised=False, route_info=None, channel=None,
-        keep_open=False) -> str:
+        keep_open=False, block_mcp=False) -> str:
     """Run a bounded native session using the installed account and the route OmO selects.
 
     Engineering callers authorize the named checkout and its project context.
     On OmoChatError(dispatched=True) inspect the checkout before any new request.
     Callers own cross-request deduplication. Each invocation opens a fresh session.
     route_info receives the provider/model OmO reports, when it reports one.
+    block_mcp is an operator opt-in for a disposable direct or goal baseline: it adds a controller-owned
+    project overlay that disables builtin MCP, trusted with --approve, and refuses to prompt if MCP remains.
     """
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 1024 * 1024:
         raise OmoChatError("invalid_prompt")
@@ -330,29 +425,38 @@ def ask(prompt: str, *, cwd: Path, timeout: float = 180, engineering: bool = Fal
     if (workflow not in workflows.GUIDE or (keep_open and not channel) or
             (not engineering and (workflow != "direct" or tool_names or channel))):
         raise OmoChatError("invalid_workflow")
+    if block_mcp and (workflow not in {"direct", "goal"} or plan is not None or keep_open or channel):
+        raise OmoChatError("native_block_mcp_unsupported")
     turn = None
     try:
         with tempfile.TemporaryDirectory(prefix="omo-chat-") as empty:
+            # Non-engineering turns always run in this new empty directory, never the caller's checkout.
             work = Path(cwd).resolve(strict=True) if engineering else Path(empty)
             if not work.is_dir():
                 raise NativeError("invalid_working_directory")
-            turn = _AccountTurn(work, timeout, engineering, workflow, tool_names, supervised, channel)
-            with turn:
-                if route_info is not None:
-                    route_info.update(turn.selected_model)
-                answer = turn.send(prompt, plan)
-                if keep_open:
-                    answer = turn.converse(answer)
-                if usage is not None:
-                    try:
-                        counts = turn.command("get_session_stats").get("tokens")
-                        if isinstance(counts, dict):
-                            usage.update({key: value for key, value in counts.items() if
-                                          key in {"input", "output", "cacheRead", "cacheWrite", "total"}
-                                          and type(value) is int and value >= 0})
-                    except (OSError, ValueError, NativeError):
-                        pass
+            overlay = _install_overlay(work) if block_mcp else None
+            try:
+                turn = _AccountTurn(work, timeout, engineering, workflow, tool_names, supervised, channel, block_mcp)
+                with turn:
+                    if route_info is not None:
+                        route_info.update(turn.selected_model)
+                    answer = turn.send(prompt, plan)
+                    if keep_open:
+                        answer = turn.converse(answer)
+                    if usage is not None:
+                        try:
+                            counts = turn.command("get_session_stats").get("tokens")
+                            if isinstance(counts, dict):
+                                usage.update({key: value for key, value in counts.items() if
+                                              key in {"input", "output", "cacheRead", "cacheWrite", "total"}
+                                              and type(value) is int and value >= 0})
+                        except (OSError, ValueError, NativeError):
+                            pass
                 return answer
+            finally:
+                # The turn has closed and waited for the OmO process before this runs.
+                if overlay:
+                    _remove_overlay(work, overlay)
     except (NativeError, OSError, ValueError, TypeError, AttributeError) as error:
         if isinstance(error, NativeError):
             code = str(error)
