@@ -626,6 +626,55 @@ def _metering_by_role(events):
     return report
 
 
+_WORKER_FAILURES = {
+    "exit_30": "invalid_response_json", "exit_31": "invalid_response_shape",
+    "exit_32": "source_fragment_not_unique", "exit_33": "source_changed",
+}
+_CANDIDATE_FAILURES = frozenset({
+    "scope_violation", "no_changes", "proposal_missing", "proposal_rejected", "unsupported_file_type",
+})
+_STEP_FAILURES = frozenset({"no_result", "timeout", "cancelled", "budget", "launch_error", "time_budget"})
+
+
+def _receipt_failure(attempt, route, reviewer):
+    """Describe observed failure without trusting route labels or parsing arbitrary tool output."""
+    def classify(step, command, phase):
+        result = step["result"]
+        if not isinstance(result, str) or (result not in _STEP_FAILURES
+                                          and not re.fullmatch(r"exit_[1-9][0-9]{0,2}", result)):
+            return None
+        code = "result_not_recorded" if result == "no_result" else result
+        # Interpret adapter codes only for controller-owned entry points; route names are not evidence.
+        entrypoint = tuple(command.argv)
+        if (phase in ("executor", "review") and len(entrypoint) == 4
+                and entrypoint[:2] == (sys.executable, "-I")):
+            if entrypoint[2] == str(_ADAPTER.with_name("worker.py")):
+                code = _WORKER_FAILURES.get(result, code)
+            elif entrypoint[2] == str(_ADAPTER):
+                diagnostic = native_diagnostic(step.get("native_diagnostic"))
+                if diagnostic is not None:
+                    code = diagnostic["code"]
+        row = {"phase": phase, "code": code}
+        name = step.get("name")
+        if phase != "executor" and isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", name):
+            row["check"] = name
+        return row
+
+    failure = classify(attempt["executor"], route, "executor")
+    if failure is None:
+        for step in attempt["checks"]:
+            failure = classify(step, reviewer, step["role"])
+            if failure:
+                break
+    if failure is None:
+        reason = attempt.get("rollback_reason")
+        if reason in _CANDIDATE_FAILURES:
+            failure = {"phase": "candidate", "code": reason}
+        elif reason in ("cancelled", "time_budget"):
+            failure = {"phase": "controller", "code": reason}
+    return failure
+
+
 def _receipt(state, policy):
     """Summarize controller observations without copying commands, logs or task text."""
     attempts = {}
@@ -666,6 +715,21 @@ def _receipt(state, policy):
             attempt["rollback_reason"] = event["reason"]
             if event.get("feedback"):
                 attempt["check_feedback"] = event["feedback"]
+    # An attempt number is allocated before dispatch. Report only a retry that actually started.
+    next_executor = None
+    for number, attempt in reversed(list(attempts.items())):
+        route = policy.routes[min(number - 1, len(policy.routes) - 1)]
+        failure = _receipt_failure(attempt, route, policy.reviewer)
+        if failure:
+            failure["rollback_recorded"] = "rollback_reason" in attempt
+            if next_executor is None:
+                failure["next_action"] = "stopped"
+            else:
+                next_number, next_route = next_executor
+                failure.update(next_action="retry" if route == next_route else "fallback", next_attempt=next_number)
+            attempt["failure"] = failure
+        if attempt["executor"]["result"] != "not_run":
+            next_executor = number, route
     result = dict(version=1, decision=state["status"], reason=state["reason"], base_sha=state["base"],
                   accepted_sha=state["commit"], policy_sha256=state["policy"], attempts=list(attempts.values()))
     result["metering_by_role"] = _metering_by_role(state["events"])

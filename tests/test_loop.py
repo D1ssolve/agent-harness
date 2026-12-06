@@ -17,7 +17,7 @@ from unittest import mock
 
 from harness.controller import isolation
 from harness.controller.loop import (ConditionalGate, CostStop, Gate, Policy, Route, _admit_tokens,
-                                    _metering_by_role, cancel, native_diagnostic, run, status)
+                                    _metering_by_role, _receipt_failure, cancel, native_diagnostic, run, status)
 from test_omo_chat import FAKE
 
 
@@ -162,6 +162,8 @@ class LoopTests(unittest.TestCase):
         attempt = state["verification_receipt"]["attempts"][0]
         self.assertEqual(attempt["executor"]["native_diagnostic"],
                          {"code": "provider_auth", "prompt_attempted": True})
+        self.assertEqual(attempt["failure"], {"phase": "executor", "code": "provider_auth",
+                                              "rollback_recorded": True, "next_action": "stopped"})
         self.assertEqual([c["result"] for c in attempt["checks"]], ["not_run", "not_run"])
         self.assertNotIn("SENSITIVE", (self.folder / "state.json").read_text())
 
@@ -194,6 +196,52 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(native_diagnostic({"code": "native_profile_write_denied",
                                             "prompt_attempted": False, "raw": "SENSITIVE"}),
                          {"code": "native_profile_write_denied", "prompt_attempted": False})
+
+    def test_receipt_explains_fallback_only_after_next_executor_started(self):
+        bad = Route("local", python("from pathlib import Path; Path('value').write_text('41')"))
+        good = Route("fallback", WRITE)
+        state = self.run_job(routes=(bad, good))
+        attempts = state["verification_receipt"]["attempts"]
+        self.assertEqual(state["status"], "accepted")
+        self.assertEqual(attempts[0]["failure"], {"phase": "gate", "check": "acceptance", "code": "exit_1",
+                                                  "rollback_recorded": True, "next_action": "fallback",
+                                                  "next_attempt": 2})
+        self.assertNotIn("failure", attempts[1])
+
+        self.folder = self.root / "budget-stop"
+        state = self.run_job(routes=(bad, good), max_attempts=1)
+        failure = state["verification_receipt"]["attempts"][0]["failure"]
+        self.assertEqual((failure["next_action"], failure["rollback_recorded"]), ("stopped", True))
+        self.assertNotIn("next_attempt", failure)
+
+    def test_receipt_maps_worker_exit_only_for_builtin_entrypoint(self):
+        adapter = Path(__file__).resolve().parents[1] / "harness/controller/worker.py"
+        exact = Route("local", (sys.executable, "-I", str(adapter), "/private/fixture.json"))
+        spoof = Route("local", python("exit(30)"))
+        for result, expected in (("exit_30", "invalid_response_json"), ("exit_31", "invalid_response_shape"),
+                                 ("exit_32", "source_fragment_not_unique"), ("exit_33", "source_changed")):
+            with self.subTest(result=result):
+                attempt = {"executor": {"result": result, "native_diagnostic": {
+                    "code": "provider_auth", "prompt_attempted": True}}, "checks": []}
+                self.assertEqual(_receipt_failure(attempt, exact, self.policy.reviewer),
+                                 {"phase": "executor", "code": expected})
+                self.assertEqual(_receipt_failure(attempt, spoof, self.policy.reviewer),
+                                 {"phase": "executor", "code": result})
+        state = self.run_job(routes=(spoof,), max_attempts=1)
+        failure = state["verification_receipt"]["attempts"][0]["failure"]
+        self.assertEqual(failure, {"phase": "executor", "code": "exit_30", "rollback_recorded": True,
+                                   "next_action": "stopped"})
+        self.assertNotIn("/private", json.dumps(failure))
+
+    def test_receipt_reports_review_failure_without_task_or_raw_logs(self):
+        bad = Gate("independent", python("print('SENSITIVE'); exit(1)"))
+        state = self.run_job(reviewer=bad)
+        attempts = state["verification_receipt"]["attempts"]
+        self.assertEqual(attempts[0]["failure"], {"phase": "review", "check": "independent", "code": "exit_1",
+                                                  "rollback_recorded": True, "next_action": "retry",
+                                                  "next_attempt": 2})
+        self.assertEqual(attempts[1]["failure"]["next_action"], "stopped")
+        self.assertNotIn("SENSITIVE", json.dumps(state["verification_receipt"]))
 
     def test_stops_after_two_identical_failed_checks(self):
         setting = Gate("reject", python("print('SENSITIVE'); exit(1)"))
