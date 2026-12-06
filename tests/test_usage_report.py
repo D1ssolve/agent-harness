@@ -5,6 +5,8 @@ import sys
 import tempfile
 import unittest
 import uuid
+from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 
 from harness.controller.loop import Gate, Policy, Route, run
@@ -182,3 +184,35 @@ class UsageReportTests(unittest.TestCase):
         self.assertEqual(c["tokens"]["total_tokens"]["status"],"unknown")
         self.assertEqual(ledger.read_bytes(),before)
         self.assertEqual(self.cli("--hermes-ledger",ledger,"--run-id","not-a-run").returncode,2)
+
+    def test_hermes_review_origin_keeps_fork_spend_out_of_foreground_and_launch(self):
+        spec = importlib.util.spec_from_file_location("hermes_review_fixture",
+            ROOT / "integrations/hermes/plugins/omo-sessions/__init__.py")
+        plugin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plugin)
+        params = {"origin":"background_review"}
+        provenance = SimpleNamespace(get_current_write_origin=lambda: params["origin"])
+        hooks = {}
+        ctx = SimpleNamespace(register_hook=lambda k,f:hooks.update({k:f}), register_command=lambda *a,**kw:None)
+        home = self.root
+        run_id = str(uuid.uuid4())
+        ids = dict(session_id="h",turn_id="review-turn",api_request_id="review-request")
+        with patch.dict(sys.modules,{"tools.skill_provenance":provenance,
+                "hermes_constants":SimpleNamespace(get_hermes_home=lambda: str(home))}), \
+             patch.dict("os.environ",{"HARNESS_HERMES_USAGE":"1"}):
+            plugin.register(ctx)
+            hooks["pre_api_request"](**ids)
+            hooks["post_api_request"](**ids,usage={"total_tokens":27})
+            hooks["post_tool_call"](**ids,tool_call_id="tool",tool_name="mcp__engineering__job_start",
+                                    status="ok",result={"result":{"run_id":run_id}})
+            params["origin"]="refine_review"
+            hooks["post_auxiliary_call"](session_id="h",turn_id="refine-turn",api_request_id="refine-aux",
+                                         retry_count=0,usage={"total_tokens":3})
+            params["origin"]="assistant_tool"
+            hooks["post_api_request"](**ids,usage={"total_tokens":27}) # duplicate with no review context
+            hooks["pre_api_request"](session_id="h",turn_id="foreground",api_request_id="fg-unknown")
+        out=build_report(hermes_ledger=home/"omo-sessions/usage.sqlite3",run_id=run_id)
+        roles=out["hermes"]["roles"]
+        self.assertEqual(roles["background_review"]["tokens"]["total_tokens"]["total"],30)
+        self.assertIsNone(roles["direct"]["tokens"]["total_tokens"]["total"])
+        self.assertEqual(out["hermes_launch_attribution"]["status"],"no_observed_launch")

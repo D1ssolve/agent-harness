@@ -129,7 +129,8 @@ def handle(call, selection, command, raw):
 USAGE_FIELDS = ("prompt_tokens", "output_tokens", "total_tokens")
 ROLES = {"direct": "Hermes, основные запросы (логические, повторы не видны)",
          "aux_turn": "Hermes, вспомогательные в ходе (попытки)",
-         "aux_background": "Hermes, фоновые вспомогательные без хода (попытки)"}
+         "aux_background": "Hermes, фоновые вспомогательные без хода (попытки)",
+         "background_review": "Hermes, фоновый разбор навыков и памяти"}
 
 
 def _tokens(value):
@@ -205,6 +206,15 @@ def record_launch(ledger, kw):
                    (_hashed(["tool", turn, tool]), _usage_key("direct", api, None), turn, _hashed(["run", run])))
 
 
+def _in_review_fork():
+    # Hermes binds provenance before firing hooks. Do not inspect prompts or thread names.
+    try:
+        from tools.skill_provenance import get_current_write_origin
+    except ImportError:
+        return False  # Older Hermes versions did not expose a reliable origin.
+    return get_current_write_origin() in {"background_review", "refine_review"}
+
+
 def record(ledger, family, post, kw):
     """Upsert one Hermes request (family "direct") or auxiliary attempt (family "aux") by pseudonymous key."""
     ident = kw.get("api_request_id")
@@ -217,6 +227,8 @@ def record(ledger, family, post, kw):
         role = "aux_background" if kw.get("turn_id") in (None, "") else "aux_turn"
     else:
         retry, role = None, "direct"
+    if _in_review_fork():
+        role = "background_review"
     key = _usage_key(family, ident, retry)
     usage = kw.get("usage") if post else None
     values = [_tokens(usage.get(f)) if isinstance(usage, Mapping) else None for f in USAGE_FIELDS]
@@ -226,9 +238,10 @@ def record(ledger, family, post, kw):
                    " post INTEGER NOT NULL, prompt_tokens INTEGER, output_tokens INTEGER, total_tokens INTEGER)")
         db.execute("INSERT INTO usage VALUES (?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET"
                    " pre=max(pre, excluded.pre), post=max(post, excluded.post), "
+                   " role=CASE WHEN excluded.role='background_review' THEN excluded.role ELSE role END, "
                    + ", ".join(f"{f}=coalesce(excluded.{f}, {f})" for f in USAGE_FIELDS),
                    (key, role, int(not post), int(post), *values))
-        if family == "direct" and (turn := _turn_key(kw)) is not None:
+        if role == "direct" and (turn := _turn_key(kw)) is not None:
             _association_tables(db)
             db.execute("INSERT OR IGNORE INTO usage_origin VALUES (?,?)", (key, turn))
 
@@ -278,7 +291,8 @@ def register(ctx):
     if usage_enabled:
         def launch_hook(**kw):
             try:
-                record_launch(ledger(), kw)
+                if not _in_review_fork():
+                    record_launch(ledger(), kw)
             except Exception:
                 pass  # Observational only; never interfere with the engineering tool.
 

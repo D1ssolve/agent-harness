@@ -9,7 +9,7 @@ from hashlib import sha256
 from contextlib import closing
 
 _CONTROLLER = ("executor", "review")
-_HERMES = ("direct", "aux_turn", "aux_background")
+_HERMES = ("direct", "aux_turn", "aux_background", "background_review")
 _TOKENS = {"input": "prompt_tokens", "output": "output_tokens", "total": "total_tokens"}
 _LIMIT_REASONS = frozenset(("cost_budget", "cost_unknown", "time_budget",
     "hermes_budget_exhausted", "hermes_budget_usage_unknown", "hermes_budget_limit_mismatch",
@@ -102,7 +102,7 @@ def _hermes_report(path):
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
             query = ("SELECT role, pre, post, prompt_tokens, output_tokens, total_tokens "
-                     "FROM usage WHERE role IN ('direct', 'aux_turn', 'aux_background')")
+                     "FROM usage WHERE role IN ('direct', 'aux_turn', 'aux_background', 'background_review')")
             # Read a single snapshot. Python accumulation does not overflow SQLite SUM's int64.
             for role, pre, post, *values in db.execute(query):
                 n = counts[role]
