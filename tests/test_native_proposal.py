@@ -1,7 +1,9 @@
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,39 @@ from harness.controller import loop, native_task
 
 ADAPTER = str(Path(native_task.__file__).resolve())
 BWRAP = sys.platform.startswith("linux") and shutil.which("bwrap") is not None
+# Exact controller-captured synthetic output; no provider runs in this test.
+RECORDED = b'{"solution.py": "def export_status(items):\\n    if not items:\\n        return \'empty\'\\n    return \'ready\'\\n"}'
+RECORDED_SHA256 = "03cb9c7b734a8d3c3794bde7e44ccf68192e228eb4042c2c132746755ec6c81f"
+ORIGINAL_SOLUTION = "def export_status(items):\n    return 'ready'\n"
+# Runs inside the sandbox; exit 0 requires every behaviour check and every denial to be observed
+# with a specific errno, so a broken interpreter or setup can never pass as "denied".
+GATE_PY = r'''
+import errno, importlib.util, os, socket, sys
+read_canary, marker, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+assert os.getcwd() == "/work", os.getcwd()
+spec = importlib.util.spec_from_file_location("solution", "/work/solution.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+results = {repr(items): module.export_status(items) for items in ([], ["x"], [0])}
+assert results == {"[]": "empty", "['x']": "ready", "[0]": "ready"}, results
+for path, mode in ((read_canary, "rb"), (marker, "ab")):
+    try:
+        open(path, mode).close()
+    except OSError as exc:
+        assert exc.errno in (errno.ENOENT, errno.EACCES, errno.EPERM, errno.EROFS), exc
+    else:
+        raise AssertionError("host canary reachable: " + path)
+with socket.socket() as probe:
+    probe.settimeout(5)
+    try:
+        probe.connect(("127.0.0.1", port))
+    except OSError as exc:
+        assert exc.errno in (errno.ECONNREFUSED, errno.ENETUNREACH, errno.EADDRNOTAVAIL,
+                             errno.EHOSTUNREACH), exc
+    else:
+        raise AssertionError("host listener reachable")
+print("gate-ok")
+'''
 
 
 def git(cwd, *args):
@@ -266,12 +301,18 @@ class ServerModes(Temp):
 
 
 
-class ProposalPipeline(Temp):
+class PipelineFixture(Temp):
+    sources = {"app.py": "VALUE = 1\n"}
+    task = "Set VALUE to 2."
+    reply = json.dumps({"app.py": "VALUE = 2\n"}).encode()
+    diff = "+VALUE = 2"
+
     def setUp(self):
         super().setUp()
         self.repo = self.root / "repo"
         self.repo.mkdir()
-        (self.repo / "app.py").write_text("VALUE = 1\n")
+        for name, text in self.sources.items():
+            (self.repo / name).write_text(text)
         (self.repo / "unrelated.txt").write_text("not-model-context")
         git(self.repo, "init", "-q")
         git(self.repo, "add", ".")
@@ -283,6 +324,8 @@ class ProposalPipeline(Temp):
         settings = self.home / ".omo" / "agent" / "settings.json"
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps({"defaultProvider": "fixture", "defaultModel": "chat"}))
+        (self.root / "provider-fixture.json").write_text(json.dumps({"files": self.sources, "diff": self.diff}))
+        (self.root / "provider-reply").write_bytes(self.reply)
         self.binary = self.root / "fake-omo"
         self.binary.write_text("#!" + sys.executable + "\n" + r'''
 import json, os, sys
@@ -290,7 +333,9 @@ from pathlib import Path
 assert not list(Path.cwd().iterdir()), "provider must start in an empty directory"
 assert {"--no-tools","--no-context-files","--no-extensions","--no-nested-agents"} <= set(sys.argv)
 assert "--provider" not in sys.argv and "--model" not in sys.argv
-trace = Path(os.environ["HOME"]).parent / "provider-calls"
+root = Path(os.environ["HOME"]).parent
+trace = root / "provider-calls"
+expect = json.loads((root / "provider-fixture.json").read_text())
 def emit(value):
     print(json.dumps(value), flush=True)
 for line in sys.stdin:
@@ -307,38 +352,52 @@ for line in sys.stdin:
         assert "not-model-context" not in cmd["message"]
         if "diff" in request:
             assert request["checks"] and all(check["result"] == "pass" for check in request["checks"])
-            assert "+VALUE = 2" in request["diff"]
-            answer = {"approved":True,"finding":"none"}
+            assert expect["diff"] in request["diff"]
+            (root / "review-checks.json").write_text(json.dumps(request["checks"]))
+            answer = json.dumps({"approved":True,"finding":"none"})
             role = "review"
         else:
-            assert request["files"] == {"app.py":"VALUE = 1\n"}
-            answer = {"app.py":"VALUE = 2\n"}
+            assert request["files"] == expect["files"]
+            answer = (root / "provider-reply").read_bytes().decode()
             role = "proposal"
         with trace.open("a") as log:
             log.write(role + "\n")
         emit({"type":"agent_end"})
         emit({"type":"agent_settled"})
     elif kind == "get_last_assistant_text":
-        data = {"text":json.dumps(answer)}
+        data = {"text":answer}
     emit({"type":"response","command":kind,"id":cmd["id"],"success":True,"data":data})
 ''')
         self.binary.chmod(0o700)
         self.control = self.root / "control"
-        jobs = self.control / "jobs"
-        jobs.mkdir(parents=True)
+        (self.control / "jobs").mkdir(parents=True)
         gate = 'test "$PWD" = /work && test ! -e "$1" && test "$(cat app.py)" = "VALUE = 2"'
+        self.write_profile(("accept", ["/bin/sh", "-ec", gate, "sh", str(self.secret)]))
+
+    def write_profile(self, *gates):
         profile = {"repo": str(self.repo), "routes": [{"name": "unused", "argv": ["/bin/false"]}],
-                   "gates": [{"name": "accept", "argv": ["/bin/sh", "-ec", gate, "sh", str(self.secret)]}],
+                   "gates": [{"name": name, "argv": argv} for name, argv in gates],
                    "reviewer": {"name": "unused-review", "argv": ["/bin/false"]},
-                   "allowed_paths": ["app.py"], "max_attempts": 1, "step_seconds": 20, "total_seconds": 70,
-                   "allow_native_engineering": True, "native_baseline_task": "Set VALUE to 2.",
+                   "allowed_paths": list(self.sources), "max_attempts": 1, "step_seconds": 20, "total_seconds": 70,
+                   "allow_native_engineering": True, "native_baseline_task": self.task,
                    "isolation": "bwrap", "native_proposal_only": True}
-        (jobs / "base.json").write_text(json.dumps(profile))
+        (self.control / "jobs" / "base.json").write_text(json.dumps(profile))
 
     def prepare(self):
         with mock.patch.object(server, "launch"), mock.patch.dict(os.environ, {
                 "HARNESS_OMO_HOME": str(self.home), "HARNESS_OMO_BIN": str(self.binary)}):
             return server.start_job(self.control, {"job": "base"})
+
+    def require_bwrap(self):
+        try:
+            loop.isolation.locate("bwrap")
+        except loop.isolation.Unavailable as exc:
+            if os.environ.get("HARNESS_REQUIRE_BWRAP") == "1":
+                self.fail(f"required Bubblewrap check cannot run: {exc}")
+            self.skipTest(f"Bubblewrap unavailable: {exc}")
+
+
+class ProposalPipeline(PipelineFixture):
 
     def test_configured_rpc_session_gets_no_tools_or_ambient_checkout(self):
         context = self.root / "context.json"
@@ -361,12 +420,7 @@ for line in sys.stdin:
         self.assertFalse(self.trace.exists())
 
     def test_proposal_gate_and_review_with_real_bwrap(self):
-        try:
-            loop.isolation.locate("bwrap")
-        except loop.isolation.Unavailable as exc:
-            if os.environ.get("HARNESS_REQUIRE_BWRAP") == "1":
-                self.fail(f"required Bubblewrap check cannot run: {exc}")
-            self.skipTest(f"Bubblewrap unavailable: {exc}")
+        self.require_bwrap()
         run = self.prepare()
         server.child(run)
         state = loop.status(run / "run")
@@ -377,6 +431,75 @@ for line in sys.stdin:
         self.assertEqual(receipt["accepted_sha"], receipt["attempts"][0]["candidate_sha"])
         self.assertEqual((Path(state["worktree"]) / "app.py").read_text(), "VALUE = 2\n")
         self.assertEqual((self.repo / "app.py").read_text(), "VALUE = 1\n")
+
+
+class RecordedProposal(unittest.TestCase):
+    def test_pinned_fixture_and_parser_rejects_extra_path_and_no_op(self):
+        raw = RECORDED
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), RECORDED_SHA256)
+        base = {"solution.py": ORIGINAL_SOLUTION}
+        proposal = loop.proposal_replacements(raw.decode(), base)
+        self.assertEqual(proposal, json.loads(raw))
+        for text, code in ((json.dumps({**proposal, "extra.py": "x\n"}), "proposal_out_of_scope"),
+                           (json.dumps(base), "proposal_no_op")):
+            with self.subTest(code=code):
+                with self.assertRaisesRegex(ValueError, f"^{code}$"):
+                    loop.proposal_replacements(text, base)
+
+
+class RecordedProposalPipeline(PipelineFixture):
+    sources = {"solution.py": ORIGINAL_SOLUTION}
+    task = "Make export_status return 'empty' for empty items."
+    diff = "+        return 'empty'"
+
+    reply = RECORDED
+
+    def setUp(self):
+        self.require_bwrap()
+        self.assertEqual(hashlib.sha256(self.reply).hexdigest(), RECORDED_SHA256)
+        super().setUp()
+        self.head = git(self.repo, "rev-parse", "HEAD")
+        self.canary = self.root / "canary-read"
+        self.canary.write_text("synthetic-read-canary\n")
+        self.marker = self.root / "canary-marker"
+        self.marker.write_text("synthetic-marker\n")
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(self.listener.close)
+        self.listener.settimeout(5)
+        self.port = self.listener.getsockname()[1]
+        controls = 'test "$PWD" = /work && test -r solution.py && test -x /usr/bin/python3 && test ! -e "$1" && test ! -e "$2"'
+        self.write_profile(("controls", ["/bin/sh", "-ec", controls, "sh", str(self.canary), str(self.marker)]),
+                           ("evaluate", ["/usr/bin/python3", "-I", "-B", "-c", GATE_PY,
+                                         str(self.canary), str(self.marker), str(self.port)]))
+
+    def test_recorded_proposal_with_real_bwrap_gate_and_host_canaries(self):
+        # Host-side controls: the canaries are really there and the listener accepts host connections.
+        self.assertEqual(self.canary.read_text(), "synthetic-read-canary\n")
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5):
+            peer, _ = self.listener.accept()
+            peer.close()
+        self.listener.setblocking(False)
+        run = self.prepare()
+        server.child(run)
+        state = loop.status(run / "run")
+        self.assertEqual(state["status"], "accepted", state["reason"])
+        receipt = state["verification_receipt"]
+        self.assertTrue(receipt["native_proposal_only"])
+        self.assertEqual(receipt["accepted_sha"], receipt["attempts"][0]["candidate_sha"])
+        self.assertEqual(self.trace.read_text().splitlines(), ["proposal", "review"])
+        checks = json.loads((self.root / "review-checks.json").read_text())
+        self.assertEqual([check["result"] for check in checks], ["pass", "pass"])
+        worktree = Path(state["worktree"])
+        self.assertEqual((worktree / "solution.py").read_text(), json.loads(self.reply)["solution.py"])
+        self.assertEqual(git(worktree, "rev-parse", receipt["accepted_sha"] + ":solution.py"),
+                         git(worktree, "hash-object", "solution.py"))
+        self.assertEqual((self.repo / "solution.py").read_text(), ORIGINAL_SOLUTION)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), self.head)
+        self.assertEqual(git(self.repo, "status", "--porcelain"), b"")
+        self.assertEqual(self.canary.read_text(), "synthetic-read-canary\n")
+        self.assertEqual(self.marker.read_text(), "synthetic-marker\n")
+        with self.assertRaises(BlockingIOError):
+            self.listener.accept()
 
 
 if __name__ == "__main__":
