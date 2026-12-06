@@ -12,6 +12,8 @@ _CONTROLLER = ("executor", "review")
 _HERMES = ("direct", "aux_turn", "aux_background")
 _TOKENS = {"input": "prompt_tokens", "output": "output_tokens", "total": "total_tokens"}
 _LIMIT_REASONS = frozenset(("cost_budget", "cost_unknown", "time_budget",
+    "hermes_budget_exhausted", "hermes_budget_usage_unknown", "hermes_budget_limit_mismatch",
+    "hermes_budget_unavailable",
     *(f"{reason}/{role}" for reason in ("token_budget", "token_unknown") for role in _CONTROLLER)))
 _MAX_RECEIPT = 8 * 1024 * 1024
 
@@ -80,6 +82,7 @@ def _receipt_report(path):
             "roles": roles,
             "decision": decision if decision in ("accepted", "exhausted", "failed", "cancelled") else None,
             "budget_stop": reason if isinstance(reason, str) and reason in _LIMIT_REASONS else None,
+            "shared_hermes_token_limit": _count(receipt.get("shared_hermes_token_limit")),
             "next_dispatch_cost_limit_usd": maximum_cost if type(maximum_cost) in (int, float)
             and 0 <= maximum_cost < 10**15 and math.isfinite(maximum_cost) else None}
 

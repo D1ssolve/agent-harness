@@ -40,6 +40,11 @@ class HermesBudget:
                            "id INTEGER PRIMARY KEY CHECK(id=1), spent INTEGER NOT NULL, "
                            "pending INTEGER NOT NULL, unknown INTEGER NOT NULL)")
                 db.execute("INSERT OR IGNORE INTO budget VALUES(1,0,0,0)")
+                db.execute("CREATE TABLE IF NOT EXISTS budget_setting("
+                           "id INTEGER PRIMARY KEY CHECK(id=1), threshold INTEGER NOT NULL)")
+                db.execute("INSERT OR IGNORE INTO budget_setting VALUES(1,?)", (self.limit,))
+                if db.execute("SELECT threshold FROM budget_setting WHERE id=1").fetchone() != (self.limit,):
+                    raise HermesBudgetStop("hermes_budget_limit_mismatch")
                 spent, pending, unknown = db.execute(
                     "SELECT spent,pending,unknown FROM budget WHERE id=1").fetchone()
                 if unknown or pending:

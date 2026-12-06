@@ -20,6 +20,7 @@ import time
 if __name__ != "__main__":
     # The standalone step supervisor (python -I loop.py) only launches already prepared argv.
     from harness.controller import isolation
+    from harness.omo.hermes_budget import HermesBudget, HermesBudgetStop
 
 
 @dataclasses.dataclass(frozen=True)
@@ -56,6 +57,7 @@ class Policy:
     native_proposal_only: bool = False
     # Opt-in total-token admission per metered role, e.g. {"executor": 200000, "review": 50000}.
     max_tokens_by_role: dict = dataclasses.field(default_factory=dict)
+    shared_hermes_budget: dict | None = None
 
 
 def _literal_path(path):
@@ -80,6 +82,12 @@ def _validate(p: Policy):
     if (not isinstance(limits, dict) or not set(limits) <= set(_TOKEN_ROLES)
             or any(type(v) is not int or not 0 <= v < 2**63 for v in limits.values())):
         raise ValueError("invalid token budget")
+    shared = p.shared_hermes_budget
+    if shared is not None and (not isinstance(shared, dict) or set(shared) != {"path", "limit"}
+            or type(shared["limit"]) is not int or not 0 <= shared["limit"] < 10**15
+            or not isinstance(shared["path"], str) or not Path(shared["path"]).is_absolute()
+            or Path(shared["path"]).name != "provider-budget.sqlite3"):
+        raise ValueError("invalid shared Hermes budget")
     isolation.check_mode(p.isolation, p.runtimes)
     if type(p.native_proposal_only) is not bool or (p.native_proposal_only and p.isolation != "bwrap"):
         raise ValueError("native proposal mode requires bwrap isolation")
@@ -475,7 +483,7 @@ def _proposal_setup(folder, state, p):
             "reviewer_outside": _native_adapter(folder, p.reviewer, "review")}
 
 
-def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_env=None, candidate=None, native=None):
+def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_env=None, candidate=None, native=None, metrics_sink=None):
     """Run one step. native, only for the exact adapter, runs it unconfined in a private empty cwd
     with controller-written inputs ({env: (filename, bytes)}) and an optional bounded output file."""
     if native is not None and not _native_adapter(folder, cmd, role):
@@ -535,6 +543,8 @@ def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_e
                                 if verdict == "pass" else None)
         if verdict == "pass":
             metrics.pop("native_diagnostic", None)
+    if metrics_sink is not None:
+        metrics_sink.update(metrics)
     if metered:
         _account(state, metrics)
     if role == "review":
@@ -551,6 +561,22 @@ def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_e
     _event(folder, state, role + "_result", name=cmd.name, result=verdict,
            metrics=metrics or None, elapsed_seconds=round(time.monotonic() - started, 3))
     return verdict
+
+
+def _budgeted_step(p, *args, **kwargs):
+    """Reserve in the controller, never give the worker the ledger path."""
+    if p.shared_hermes_budget is None:
+        return _execute(*args, **kwargs)
+    budget = HermesBudget(Path(p.shared_hermes_budget["path"]), p.shared_hermes_budget["limit"])
+    metrics = {}
+    try:
+        budget.admit()
+        try:
+            return _execute(*args, metrics_sink=metrics, **kwargs)
+        finally:
+            budget.settle(metrics.get("tokens", {}).get("total"))
+    except HermesBudgetStop as exc:
+        raise CostStop(str(exc)) from None
 
 
 def _recover(folder, state):
@@ -738,6 +764,8 @@ def _receipt(state, policy):
         result["isolation"] = policy.isolation
     if policy.native_proposal_only:
         result["native_proposal_only"] = True
+    if policy.shared_hermes_budget is not None:
+        result["shared_hermes_token_limit"] = policy.shared_hermes_budget["limit"]
     if policy.max_tokens_by_role:
         result["max_tokens_by_role"] = dict(policy.max_tokens_by_role)
     if state.get("task_contract") is not None:
@@ -769,6 +797,8 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
         settings.pop("isolation")
         settings.pop("runtimes")  # Legacy profiles keep their original fingerprints.
     # Preserve fingerprints of jobs provisioned before metered admission was added.
+    if p.shared_hermes_budget is None:
+        settings.pop("shared_hermes_budget")
     if p.max_cost_usd is None:
         settings.pop("max_cost_usd")
     if not p.conditional_gates:
@@ -855,7 +885,7 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
         if proposal:
             native = {"inputs": {"HARNESS_PROPOSAL_CONTEXT": ("context.json", proposal["payload"])},
                       "output": ("HARNESS_PROPOSAL_FILE", "proposal.json")}
-        verdict = _execute(folder, lock, state, route, tree, "executor", p.step_seconds, jail=jail, native=native)
+        verdict = _budgeted_step(p, folder, lock, state, route, tree, "executor", p.step_seconds, jail=jail, native=native)
         if verdict == "pass" and proposal:
             # The controller, not the model, writes validated text into its own disposable worktree.
             verdict = _apply_proposal(tree, native.get("result"), proposal["context"])
@@ -892,7 +922,9 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
                     extra = {"HARNESS_CANDIDATE": commit}
                 else:
                     inspect = _tree(folder, state, f"check-{state['attempt']}-{i}", commit)
-                verdict = _execute(folder, lock, state, check, inspect, role, p.step_seconds,
+                execute = _budgeted_step if role == "review" else _execute
+                policy_arg = (p,) if role == "review" else ()
+                verdict = execute(*policy_arg, folder, lock, state, check, inspect, role, p.step_seconds,
                                    jail=jail, extra_env=extra, candidate=commit, native=native)
                 if inspect is not None:
                     _git(folder, clone, "worktree", "remove", "--force", inspect)
@@ -933,6 +965,11 @@ def run(repo: Path, run_dir: Path, policy: Policy, *, cancel_file: Path | None =
     repo, folder = Path(repo).resolve(strict=True), Path(run_dir).resolve()
     if folder == repo or repo in folder.parents or folder in repo.parents:
         raise ValueError("repository and state directory must be disjoint")
+    if policy.shared_hermes_budget is not None:
+        supplied = Path(policy.shared_hermes_budget["path"])
+        ledger = supplied.resolve()
+        if supplied.is_symlink() or any(ledger == root or ledger.is_relative_to(root) for root in (repo, folder)):
+            raise ValueError("shared Hermes budget must be outside the repo and run directory")
     runtimes = ()
     if policy.isolation != "none":
         runtimes = isolation.mounts(policy.runtimes, (repo, folder, folder.parent, Path(__file__).resolve().parents[2]))

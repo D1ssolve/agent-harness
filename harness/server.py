@@ -50,7 +50,8 @@ def policy(data):
                                 for rule in conditional),
         isolation=isolation, runtimes=tuple(runtimes),
         native_proposal_only=data.get("native_proposal_only", False),
-        max_tokens_by_role=data.get("max_tokens_by_role", {}))
+        max_tokens_by_role=data.get("max_tokens_by_role", {}),
+        shared_hermes_budget=data.get("shared_hermes_budget"))
 
 
 def read_job(control, name, selected=None):

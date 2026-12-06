@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -75,3 +76,58 @@ class HermesBudgetTests(unittest.TestCase):
         self.assertEqual(env["HARNESS_HERMES_USAGE"], "1")
         self.assertEqual(env["HARNESS_HERMES_TOKEN_BUDGET"], "7")
         self.assertNotIn("HARNESS_UNRELATED_SECRET", env)
+
+    def controlled_run(self, review_limit=None, limit_override=None):
+        from harness.controller.loop import run
+        from harness.server import policy as parse_policy
+        repo = self.profile.parent / "source"
+        repo.mkdir()
+        for args in (("init","-q"), ("add","."), ("commit","-qm","base")):
+            if args[0] == "add":
+                (repo / "solution.txt").write_text("before")
+            subprocess.run(["git","-c","core.hooksPath=/dev/null","-c","user.name=Fixture","-c",
+                            "user.email=fixture@example.invalid",*args],cwd=repo,check=True,capture_output=True)
+        def command(body):
+            return [sys.executable, "-I", "-c", body]
+        budget = HermesBudget.configured()
+        policy = parse_policy({
+            "routes": [{"name":"trusted-model-fixture","argv":command(
+                "import os; from pathlib import Path; Path('solution.txt').write_text('after');"
+                """Path(os.environ['HARNESS_METRICS_FILE']).write_text('{"tokens":{"total":7}}')""")}],
+            "gates": [{"name":"real-check","argv":command(
+                "from pathlib import Path; assert Path('solution.txt').read_text() == 'after'")}],
+            "reviewer": {"name":"review","argv":command("raise SystemExit(101)")},
+            "allowed_paths":["solution.txt"],"max_attempts":1,"step_seconds":8,"total_seconds":25,
+            "max_tokens_by_role": {} if review_limit is None else {"review":review_limit},
+            "shared_hermes_budget":{"path":str(budget.path), "limit":budget.limit if limit_override is None else limit_override},
+        })
+        state=run(repo,self.profile.parent/"control-state",policy)
+        self.assertEqual((repo/"solution.txt").read_text(),"before")
+        receipt=state["verification_receipt"]
+        self.assertNotIn(str(budget.path),json.dumps(receipt))
+        self.assertIsNone(receipt["accepted_sha"])
+        return receipt
+
+    def test_Hermes_spend_blocks_controller_executor_before_dispatch(self):
+        self.assertEqual(self.call()["usage"]["total_tokens"],7)
+        receipt=self.controlled_run()
+        self.assertEqual(receipt["reason"],"hermes_budget_exhausted")
+        self.assertEqual(receipt["shared_hermes_token_limit"],7)
+        self.assertEqual(receipt["metering_by_role"]["executor"]["dispatches"],0)
+        self.assertEqual(len(self.prompts()),1)
+
+    def test_controller_spend_blocks_review_and_next_Hermes_dispatch(self):
+        receipt=self.controlled_run()
+        self.assertEqual(receipt["reason"],"hermes_budget_exhausted")
+        self.assertEqual(receipt["metering_by_role"]["executor"]["usage"]["total"],7)
+        self.assertEqual(receipt["metering_by_role"]["review"]["dispatches"],0)
+        self.assertEqual([c["result"] for c in receipt["attempts"][0]["checks"]],["pass","not_run"])
+        with self.assertRaisesRegex(HermesBudgetStop,"hermes_budget_exhausted"):
+            self.call()
+        self.assertEqual(self.prompts(),[])
+
+    def test_mismatched_shared_threshold_fails_closed(self):
+        self.call()
+        r=self.controlled_run(limit_override=20)
+        self.assertEqual(r["reason"],"hermes_budget_limit_mismatch")
+        self.assertEqual(r["metering_by_role"]["executor"]["dispatches"],0)
