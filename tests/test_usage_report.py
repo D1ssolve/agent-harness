@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 
 from harness.controller.loop import Gate, Policy, Route, run
@@ -115,3 +116,69 @@ class UsageReportTests(unittest.TestCase):
         receipt.write_text('{"version":true}')
         self.assertEqual(self.cli("--receipt", receipt).returncode, 1)
         self.assertEqual(self.cli().returncode, 2)
+
+    def test_hermes_launch_attribution_leaves_shared_turns_unallocated(self):
+        spec = importlib.util.spec_from_file_location("hermes_cause_fixture",
+            ROOT / "integrations/hermes/plugins/omo-sessions/__init__.py")
+        plugin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plugin)
+        ledger = self.root / "ledger/usage.sqlite3"
+        task_a, task_b, task_c = (str(uuid.uuid4()) for _ in range(3))
+
+        def event(turn, api, session="private-session", **fields):
+            return dict(session_id=session, turn_id=turn, api_request_id=api, **fields)
+
+        def launch(turn, api, tool, run, **overrides):
+            observer = event(turn, api, tool_call_id=tool,
+                             tool_name="mcp__engineering__omo_engineer", status="ok",
+                             result=json.dumps({"result": json.dumps({"run_id": run, "status":"running"})}))
+            observer.update(overrides)
+            plugin.record_launch(ledger, observer)
+
+        def observe(turn, api, tokens, **fields):
+            plugin.record(ledger, "direct", True,
+                          event(turn, api, usage={"total_tokens": tokens}, **fields))
+
+        # One main request and two deliveries of the same response count only once.
+        observe("t-one", "api-solo", 13)
+        launch("t-one", "api-solo", "call-one", task_a)
+        launch("t-one", "api-solo", "call-one", task_a)
+        observe("t-one", "api-later", 99)  # Same turn, but not the request that called the launch.
+        # A late second launch makes the earlier allocation of this entire turn unsafe.
+        observe("t-shared", "api-shared", 29)
+        launch("t-shared", "api-shared", "call-two", task_a)
+        launch("t-shared", "api-shared", "call-same-request", task_b)
+        observe("t-shared", "api-third", 31)
+        launch("t-shared", "api-third", "call-three", task_b)
+        # A launch with no post metric remains unknown; errors and similar-named tools do not bind.
+        launch("t-no-metric", "api-no-metric", "call-four", task_c)
+        launch("t-ignored", "api-later", "call-five", task_b, status="error")
+        launch("t-ignored", "api-later", "call-six", task_b, tool_name="mcp__other__omo_engineer")
+        launch("t-ignored", "api-later", "call-seven", task_b, result={"result":{"run_id":"invalid"}})
+        plugin.record(ledger, "aux", True, dict(api_request_id="private-background", retry_count=0,
+                                              usage={"total_tokens": 111}))
+        before=ledger.read_bytes()
+        self.assertFalse(any(s.encode() in before for s in
+            (task_a,task_b,task_c,"t-shared","private-session","api-solo","call-one")))
+
+        def report(run):
+            p=self.cli("--hermes-ledger",ledger,"--run-id",run)
+            self.assertEqual(p.returncode,0,p.stderr)
+            self.assertNotIn(run,p.stdout)
+            out=json.loads(p.stdout)
+            self.assertIsNone(out["cross_source_total"])
+            return out["hermes_launch_attribution"], out["hermes"]
+
+        a, h=report(task_a)
+        self.assertEqual(a["observed_unshared_requests"],1)
+        self.assertEqual(a["unallocated_turns"],1)
+        self.assertEqual(a["tokens"]["total_tokens"]["total"],13)
+        self.assertFalse(a["is_total_run_cost"])
+        self.assertEqual(h["roles"]["aux_background"]["tokens"]["total_tokens"]["total"],111)
+        b, _=report(task_b)
+        self.assertEqual((b["observed_unshared_requests"],b["unallocated_turns"]),(0,1))
+        self.assertIsNone(b["tokens"]["total_tokens"]["total"])
+        c, _=report(task_c)
+        self.assertEqual(c["tokens"]["total_tokens"]["status"],"unknown")
+        self.assertEqual(ledger.read_bytes(),before)
+        self.assertEqual(self.cli("--hermes-ledger",ledger,"--run-id","not-a-run").returncode,2)

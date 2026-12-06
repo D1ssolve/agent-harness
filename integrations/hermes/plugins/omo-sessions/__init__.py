@@ -136,6 +136,75 @@ def _tokens(value):
     return value if type(value) is int and 0 <= value <= 10**12 else None
 
 
+def _opaque_id(value):
+    return type(value) is str and 0 < len(value) <= 256
+
+
+def _hashed(parts):
+    return sha256(("omo-cause/v1\0" + json.dumps(parts)).encode()).hexdigest()
+
+
+def _turn_key(kw):
+    session, turn = kw.get("session_id"), kw.get("turn_id")
+    return _hashed(["turn", session, turn]) if _opaque_id(session) and _opaque_id(turn) else None
+
+
+def _usage_key(family, ident, retry):
+    return sha256(("omo-usage/v1\0" + json.dumps([family, ident, retry])).encode()).hexdigest()
+
+
+def _ensure_ledger(ledger):
+    if not ledger.exists():
+        ledger.parent.mkdir(mode=0o700, exist_ok=True)
+        os.close(os.open(ledger, os.O_WRONLY | os.O_CREAT, 0o600))
+
+
+def _association_tables(db):
+    db.execute("CREATE TABLE IF NOT EXISTS usage_origin ("
+               " usage_key TEXT NOT NULL, turn_key TEXT NOT NULL, PRIMARY KEY(usage_key, turn_key))")
+    db.execute("CREATE TABLE IF NOT EXISTS usage_launch ("
+               " tool_key TEXT NOT NULL, usage_key TEXT NOT NULL, turn_key TEXT NOT NULL, run_key TEXT NOT NULL,"
+               " PRIMARY KEY(tool_key, usage_key, turn_key, run_key))")
+    db.execute("CREATE INDEX IF NOT EXISTS usage_launch_run ON usage_launch(run_key)")
+    db.execute("CREATE INDEX IF NOT EXISTS usage_launch_turn ON usage_launch(turn_key)")
+
+
+def record_launch(ledger, kw):
+    """Associate successful launch responses only; store neither arguments nor returned text."""
+    if kw.get("tool_name") not in ("mcp__engineering__omo_engineer", "mcp__engineering__job_start"):
+        return
+    if kw.get("status") != "ok":
+        return
+    turn, tool, api = _turn_key(kw), kw.get("tool_call_id"), kw.get("api_request_id")
+    payload = kw.get("result")
+    if turn is None or not _opaque_id(tool) or not _opaque_id(api):
+        return
+    try:
+        if isinstance(payload, str):
+            if len(payload) > 65536:
+                return
+            payload = json.loads(payload)
+        if not isinstance(payload, dict) or "error" in payload or payload.get("truncated"):
+            return
+        payload = payload.get("result")
+        if isinstance(payload, str):
+            if len(payload) > 65536:
+                return
+            payload = json.loads(payload)
+        if not isinstance(payload, dict) or "error" in payload:
+            return
+        run = payload.get("run_id")
+        if type(run) is not str or len(run) != 36 or str(uuid.UUID(run)) != run:
+            return
+    except (ValueError, RecursionError):
+        return
+    _ensure_ledger(ledger)
+    with closing(sqlite3.connect(ledger, timeout=0.25)) as db, db:
+        _association_tables(db)
+        db.execute("INSERT OR IGNORE INTO usage_launch VALUES (?,?,?,?)",
+                   (_hashed(["tool", turn, tool]), _usage_key("direct", api, None), turn, _hashed(["run", run])))
+
+
 def record(ledger, family, post, kw):
     """Upsert one Hermes request (family "direct") or auxiliary attempt (family "aux") by pseudonymous key."""
     ident = kw.get("api_request_id")
@@ -148,19 +217,20 @@ def record(ledger, family, post, kw):
         role = "aux_background" if kw.get("turn_id") in (None, "") else "aux_turn"
     else:
         retry, role = None, "direct"
-    key = sha256(("omo-usage/v1\0" + json.dumps([family, ident, retry])).encode()).hexdigest()
+    key = _usage_key(family, ident, retry)
     usage = kw.get("usage") if post else None
     values = [_tokens(usage.get(f)) if isinstance(usage, Mapping) else None for f in USAGE_FIELDS]
-    if not ledger.exists():
-        ledger.parent.mkdir(mode=0o700, exist_ok=True)
-        os.close(os.open(ledger, os.O_WRONLY | os.O_CREAT, 0o600))
-    with closing(sqlite3.connect(ledger, timeout=0.25, isolation_level=None)) as db:
+    _ensure_ledger(ledger)
+    with closing(sqlite3.connect(ledger, timeout=0.25)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS usage(key TEXT PRIMARY KEY, role TEXT NOT NULL, pre INTEGER NOT NULL,"
                    " post INTEGER NOT NULL, prompt_tokens INTEGER, output_tokens INTEGER, total_tokens INTEGER)")
         db.execute("INSERT INTO usage VALUES (?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET"
                    " pre=max(pre, excluded.pre), post=max(post, excluded.post), "
                    + ", ".join(f"{f}=coalesce(excluded.{f}, {f})" for f in USAGE_FIELDS),
                    (key, role, int(not post), int(post), *values))
+        if family == "direct" and (turn := _turn_key(kw)) is not None:
+            _association_tables(db)
+            db.execute("INSERT OR IGNORE INTO usage_origin VALUES (?,?)", (key, turn))
 
 
 def summary(ledger):
@@ -206,6 +276,13 @@ def register(ctx):
         return callback
 
     if usage_enabled:
+        def launch_hook(**kw):
+            try:
+                record_launch(ledger(), kw)
+            except Exception:
+                pass  # Observational only; never interfere with the engineering tool.
+
+        ctx.register_hook("post_tool_call", launch_hook)
         for name, family, post in (("pre_api_request", "direct", False), ("post_api_request", "direct", True),
                                    ("pre_auxiliary_call", "aux", False), ("post_auxiliary_call", "aux", True)):
             ctx.register_hook(name, usage_hook(family, post))

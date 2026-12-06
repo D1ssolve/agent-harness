@@ -41,12 +41,20 @@ def main(argv: list[str] | None = None) -> int:
     usage = modes.add_parser("usage-report", help="show controller and Hermes usage side by side (read-only)")
     usage.add_argument("--receipt", type=Path, help="version 1 verification receipt or controller state JSON")
     usage.add_argument("--hermes-ledger", type=Path, help="optional local Hermes usage.sqlite3 path")
+    usage.add_argument("--run-id", help="optional run UUID for unshared Hermes launch requests")
     args = parser.parse_args(argv)
     if args.action == "usage-report":
         from .usage_report import build_report
         if args.receipt is None and args.hermes_ledger is None:
             parser.error("provide --receipt, --hermes-ledger, or both")
-        result = build_report(receipt=args.receipt, hermes_ledger=args.hermes_ledger)
+        if args.run_id is not None:
+            from uuid import UUID
+            try:
+                if str(UUID(args.run_id)) != args.run_id:
+                    raise ValueError
+            except ValueError:
+                parser.error("--run-id must be a canonical run UUID")
+        result = build_report(receipt=args.receipt, hermes_ledger=args.hermes_ledger, run_id=args.run_id)
         print(json.dumps(result, indent=2, sort_keys=True))
         return int(any(result[s]["status"] == "unavailable" for s in ("controller", "hermes")))
     if args.action == "failure-trends":

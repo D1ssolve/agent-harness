@@ -113,6 +113,7 @@ class SessionCommandTests(unittest.TestCase):
             home.chmod(0o755)
             ctx = registered(enabled=True)
             hook, usage = ctx.hooks, ctx.commands["omo_usage"]
+            self.assertIn("post_tool_call", hook)
             ledger = home/"omo-sessions"/"usage.sqlite3"
             usage("", session_id="s", platform="cli")
             self.assertFalse(ledger.exists())

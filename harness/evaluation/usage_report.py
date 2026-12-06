@@ -4,6 +4,8 @@ import math
 import os
 import sqlite3
 import stat
+import uuid
+from hashlib import sha256
 from contextlib import closing
 
 _CONTROLLER = ("executor", "review")
@@ -117,8 +119,61 @@ def _hermes_report(path):
                                            subtotal=True) for field in fields}} for role in _HERMES}}
 
 
-def build_report(*, receipt=None, hermes_ledger=None):
+def _launch_usage(path, run):
+    """Count only causal main requests, and leave multi-run turns unallocated."""
+    scope = {"scope": "observed_hermes_launch_requests_only", "status": "unavailable",
+             "is_total_run_cost": False}
+    if path is None:
+        return {**scope, "status": "ledger_not_provided"}
+    try:
+        if path.is_symlink() or not path.is_file():
+            return scope
+        run = str(uuid.UUID(run))
+        key = sha256(("omo-cause/v1\0" + json.dumps(["run", run])).encode()).hexdigest()
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            schema = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"usage_origin", "usage_launch"} <= schema:
+                return {**scope, "status": "legacy_no_links"}
+            if "usage" not in schema:
+                usage_join = ""
+                metrics = "NULL, NULL, NULL"
+            else:
+                usage_join = "LEFT JOIN usage AS u ON u.key = l.usage_key AND u.role = 'direct' AND u.post = 1"
+                metrics = "u.prompt_tokens, u.output_tokens, u.total_tokens"
+            query = (
+                "SELECT DISTINCT l.turn_key, l.usage_key, "
+                "EXISTS (SELECT 1 FROM usage_launch s WHERE s.turn_key=l.turn_key AND s.run_key<>l.run_key), "
+                "EXISTS (SELECT 1 FROM usage_origin o WHERE o.usage_key=l.usage_key AND o.turn_key=l.turn_key), "
+                "EXISTS (SELECT 1 FROM usage_origin o WHERE o.usage_key=l.usage_key AND o.turn_key<>l.turn_key), "
+                + metrics + " FROM usage_launch l " + usage_join + " WHERE l.run_key = ?"
+            )
+            seen, shared = set(), set()
+            counts = dict.fromkeys(_TOKENS.values(), 0)
+            totals = dict.fromkeys(_TOKENS.values(), 0)
+            for turn, api, multi, observed, collision, *values in db.execute(query, (key,)):
+                if multi or collision:
+                    shared.add(turn)
+                    continue
+                seen.add(api)
+                if not observed:
+                    continue
+                for field, value in zip(counts, values):
+                    if _count(value) is not None:
+                        counts[field] += 1
+                        totals[field] += value
+    except (OSError, sqlite3.Error, ValueError):
+        return scope
+    return {**scope, "status": "available" if seen or shared else "no_observed_launch",
+            "observed_unshared_requests": len(seen), "unallocated_turns": len(shared),
+            "tokens": {k: _coverage(len(seen), counts[k], totals[k], subtotal=True) for k in counts}}
+
+
+def build_report(*, receipt=None, hermes_ledger=None, run_id=None):
     """Read only the inputs named by the operator; no prompts or raw identifiers are emitted."""
-    return {"version": 1, "controller": _receipt_report(receipt), "hermes": _hermes_report(hermes_ledger),
-            "cross_source_total": None,
-            "coverage_note": "Scopes differ. No cross-source total. Hermes internal retries and dropped hook events may be invisible."}
+    report = {"version": 1, "controller": _receipt_report(receipt), "hermes": _hermes_report(hermes_ledger),
+              "cross_source_total": None,
+              "coverage_note": "Scopes differ. No cross-source total. Hermes internal retries and dropped hook events may be invisible."}
+    if run_id is not None:
+        report["hermes_launch_attribution"] = _launch_usage(hermes_ledger, run_id)
+    return report
