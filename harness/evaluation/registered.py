@@ -161,7 +161,12 @@ def preflight(control, manifest, api=None):
                 != {k: v for k, v in right.items() if k != "native_baseline_task"}):
             raise PlanError(f"case {case.id}: left and right profiles differ beyond native_baseline_task")
         repo = Path(left["repo"]).resolve()
-        case_budget = {"max_attempts": 1, **{key: left.get(key) for key in BUDGET_KEYS}}
+        # Omitted and {} both mean unlimited; 0 is a real cap. Shared nonempty caps join the digest-bound budget.
+        caps = left.get("max_tokens_by_role") or {}
+        case_budget = {"max_attempts": 1, **{key: left.get(key) for key in BUDGET_KEYS},
+                       **({"max_tokens_by_role": caps} if caps else {})}
+        if budget is not None and budget.get("max_tokens_by_role", {}) != caps:
+            raise PlanError("per-role token caps differ across cases")
         if budget not in (None, case_budget):
             raise PlanError("budget differs across cases")
         budget = case_budget

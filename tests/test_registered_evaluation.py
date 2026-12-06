@@ -226,6 +226,65 @@ class RegisteredEvaluationTest(unittest.TestCase):
             self.plan()
         self.assertEqual(self.server.calls, [])
 
+    def set_caps(self, case_id, caps):
+        for job in self.jobs[case_id].values():
+            if caps is None:
+                self.server.profiles[job].pop("max_tokens_by_role", None)
+            else:
+                self.server.profiles[job]["max_tokens_by_role"] = dict(caps)
+
+    def test_shared_token_caps_are_in_budget_and_digest_bound(self):
+        legacy = self.plan()
+        a, b = self.ids
+        self.set_caps(a, {"executor": 5000, "review": 0})
+        self.set_caps(b, {"review": 0, "executor": 5000})
+        plan = self.plan()
+        self.assertEqual(plan["budget"], {**BUDGET, "max_tokens_by_role": {"executor": 5000, "review": 0}})
+        self.assertNotEqual(plan["plan_sha256"], legacy["plan_sha256"])
+        self.assertEqual(self.plan()["plan_sha256"], plan["plan_sha256"])
+        self.set_caps(b, {"executor": 5000, "review": 0})
+        self.assertEqual(self.plan()["budget"], plan["budget"])
+        self.assertEqual(self.server.calls, [])
+
+    def test_differing_token_caps_across_cases_stop_before_any_launch(self):
+        a, b = self.ids
+        shared = {"executor": 5000, "review": 1000}
+        mismatches = {
+            "different_value": (shared, {"executor": 5000, "review": 999}),
+            "absent_vs_configured": (None, shared),
+            "empty_vs_configured": (shared, {}),
+            "zero_vs_omitted": ({"executor": 0}, None),
+            "zero_vs_empty": ({}, {"review": 0}),
+            "extra_role": ({"executor": 5000}, shared),
+        }
+        for label, (first, second) in mismatches.items():
+            with self.subTest(label):
+                self.set_caps(a, first)
+                self.set_caps(b, first)
+                approved = self.plan()["plan_sha256"]
+                self.set_caps(b, second)
+                with self.assertRaisesRegex(registered.PlanError, "token caps differ"):
+                    self.plan()
+                with self.assertRaisesRegex(registered.PlanError, "token caps differ"):
+                    self.execute(approved)
+        self.assertEqual(self.server.named("job_start"), [])
+        self.assertEqual(self.server.calls, [])
+
+    def test_omitted_and_empty_token_caps_keep_legacy_budget(self):
+        legacy = self.plan()
+        self.assertEqual(legacy["budget"], BUDGET)
+        a, b = self.ids
+        self.set_caps(a, {})
+        plan = self.plan()
+        self.assertEqual(plan["budget"], BUDGET)
+        self.assertNotIn("max_tokens_by_role", plan["budget"])
+        self.set_caps(b, {})
+        self.assertEqual(self.plan()["budget"], BUDGET)
+        self.set_caps(a, None)
+        self.set_caps(b, None)
+        self.assertEqual(self.plan(), legacy)
+        self.assertEqual(self.server.calls, [])
+
     def test_dirty_or_moved_fixture_is_rejected(self):
         repo = self.repos[self.ids[1]]
         def untracked():
