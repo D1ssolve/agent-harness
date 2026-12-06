@@ -42,7 +42,15 @@ def main(argv: list[str] | None = None) -> int:
     usage.add_argument("--receipt", type=Path, help="version 1 verification receipt or controller state JSON")
     usage.add_argument("--hermes-ledger", type=Path, help="optional local Hermes usage.sqlite3 path")
     usage.add_argument("--run-id", help="optional run UUID for unshared Hermes launch requests")
+    modes.add_parser("rehearse-go-hybrid", help="verify Go cloud/hybrid evidence with offline fixtures")
     args = parser.parse_args(argv)
+    if args.action == "rehearse-go-hybrid":
+        from .go_hybrid_control import rehearse
+        try:
+            print(json.dumps(rehearse(), indent=2, sort_keys=True))
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        return 0
     if args.action == "usage-report":
         from .usage_report import build_report
         if args.receipt is None and args.hermes_ledger is None:
