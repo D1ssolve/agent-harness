@@ -74,16 +74,17 @@ def prepare(control, name, local_config=None, cloud_config=None, *, allow_native
             from harness.controller import worker
 
             config = json.loads(Path(file).read_text())
-            if set(config) - {"model", "allow_external_transfer", "timeout", "edit_mode"} or set(config["model"]) - {"url", "id", "key_file", "cost"}:
+            if set(config) - {"model", "allow_external_transfer", "timeout", "edit_mode", "edit_anchor"} or set(config["model"]) - {"url", "id", "key_file", "cost"}:
                 raise ValueError("unsupported route fields")
             if label == "local":
                 config["allow_external_transfer"] = False
-            elif "edit_mode" in config:
+            elif {"edit_mode", "edit_anchor"} & set(config):
                 raise ValueError("exact replacement is local-only")
             if "key_file" in config["model"] and not Path(config["model"]["key_file"]).is_absolute():
                 raise ValueError("key_file must be absolute")
             worker.route(config)
             worker.exact_mode(config)
+            worker.edit_anchor(config)
             omo = shutil.which("omo")
             if not omo:
                 raise ValueError("OmO Native required")

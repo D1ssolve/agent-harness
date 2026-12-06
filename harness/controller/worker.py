@@ -75,22 +75,30 @@ def parse_candidate(answer):
     return data
 
 
-def parse_exact(answer, original):
-    """Exactly {"old": str, "new": str}; returns `original` bytes with the single occurrence of old replaced."""
+def locate(original, old):
+    """Offset of the single literal byte occurrence of old in original."""
+    # The second search starts one byte later so overlapping repeats count as ambiguous.
+    start = original.find(old)
+    if start < 0 or original.find(old, start + 1) >= 0:
+        raise InvalidAnswer(NO_MATCH)
+    return start
+
+
+def parse_exact(answer, original, anchor=None):
+    """Exactly {"old": str, "new": str}, or {"new": str} when a trusted anchor supplies old;
+    returns `original` bytes with the single occurrence of old replaced."""
     result = _decode(answer, fenced=True)
-    if (type(result) is not dict or set(result) != {"old", "new"}
-            or type(result["old"]) is not str or type(result["new"]) is not str):
+    fields = {"new"} if anchor else {"old", "new"}
+    if type(result) is not dict or set(result) != fields or any(type(result[key]) is not str for key in fields):
         raise InvalidAnswer(BAD_SHAPE)
     try:
-        old, new = result["old"].encode("utf-8"), result["new"].encode("utf-8")
+        old = anchor or result["old"].encode("utf-8")
+        new = result["new"].encode("utf-8")
     except UnicodeEncodeError:
         raise InvalidAnswer(BAD_SHAPE) from None
     if not old or old == new:
         raise InvalidAnswer(BAD_SHAPE)
-    # Literal byte match; the second search starts one byte later so overlapping repeats count as ambiguous.
-    start = original.find(old)
-    if start < 0 or original.find(old, start + 1) >= 0:
-        raise InvalidAnswer(NO_MATCH)
+    start = locate(original, old)
     data = original[:start] + new + original[start + len(old):]
     if len(data) > CANDIDATE_LIMIT:
         raise InvalidAnswer(BAD_SHAPE)
@@ -104,6 +112,29 @@ def exact_mode(config):
     if config["edit_mode"] != EXACT_REPLACE:
         raise ValueError("unsupported edit mode")
     return True
+
+
+def edit_anchor(config):
+    """Trusted operator-selected fragment as UTF-8 bytes; exact mode on a loopback model route only."""
+    if "edit_anchor" not in config:
+        return None
+    if config.get("edit_mode") != EXACT_REPLACE:
+        raise ValueError("edit_anchor requires exact replacement")
+    host = urlsplit(config["model"]["url"]).hostname
+    try:
+        loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = host == "localhost"
+    if not loopback:
+        raise ValueError("edit_anchor requires a loopback model route")
+    anchor = config["edit_anchor"]
+    try:
+        data = anchor.encode("utf-8") if type(anchor) is str else b""
+    except UnicodeEncodeError:
+        data = b""
+    if not data or len(data) > CANDIDATE_LIMIT:
+        raise ValueError("invalid edit_anchor")
+    return data
 
 
 def route(config):
@@ -163,6 +194,7 @@ def perform(config):
     model = route(config)
     review = os.environ["HARNESS_ROLE"] == "review"
     exact = exact_mode(config) and not review
+    anchor = edit_anchor(config)
     file = target(config["file"])
     if exact:
         # Snapshot before the model runs; the edit applies to these exact bytes, line endings included.
@@ -171,14 +203,23 @@ def perform(config):
             original = stream.read()
         identity = (status.st_dev, status.st_ino)
         content = original.decode("utf-8")
-        instruction = ('Return only JSON {"old": string, "new": string}. "old" must be copied exactly from content, '
-                       'including whitespace and line endings, and occur exactly once; "new" replaces it.')
+        if anchor:
+            # The selection must be unambiguous in the snapshot before any model is contacted.
+            locate(original, anchor)
+            instruction = ('Return only JSON {"new": string}. "new" replaces selected_fragment, the exact text '
+                           'selected from content; everything outside it stays unchanged.')
+        else:
+            instruction = ('Return only JSON {"old": string, "new": string}. "old" must be copied exactly from content, '
+                           'including whitespace and line endings, and occur exactly once; "new" replaces it.')
     else:
         content = file.read_text()
         instruction = ('Return only JSON {"approved":true} or {"approved":false}. Judge correctness independently.'
                        if review else 'Return only JSON with a single "content" field containing the complete replacement file.')
-    brief = json.dumps({"task": config["task"], "filename": config["file"], "content": content,
-                        "previous_check": os.environ.get("HARNESS_FEEDBACK", ""), "response": instruction})
+    fields = {"task": config["task"], "filename": config["file"], "content": content,
+              "previous_check": os.environ.get("HARNESS_FEEDBACK", ""), "response": instruction}
+    if exact and anchor:
+        fields["selected_fragment"] = config["edit_anchor"]
+    brief = json.dumps(fields)
     with tempfile.TemporaryDirectory() as tmp, Native(Path(tmp), model=model,
             binary=config["omo"], seconds=config.get("timeout", 60)) as rpc:
         try:
@@ -195,7 +236,7 @@ def perform(config):
     if review:
         return 0 if parse_review(answer) else 1
     if exact:
-        write_if_unchanged(config["file"], file, identity, original, parse_exact(answer, original))
+        write_if_unchanged(config["file"], file, identity, original, parse_exact(answer, original, anchor))
         return 0
     file.write_bytes(parse_candidate(answer))
     return 0

@@ -338,6 +338,98 @@ class NativeTests(unittest.TestCase):
                     self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
                     self.assertNotEqual(Path("a.txt").read_bytes(), EXPECTED)
 
+    def anchored(self, answer, content=SOURCE, **changes):
+        return {**self.exact_config(answer, content), "edit_anchor": OLD, **changes}
+
+    def test_anchor_is_rejected_before_any_dispatch(self):
+        from contextlib import chdir, redirect_stderr, redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+        external = {"url": "https://example.invalid/v1", "id": "ok"}
+        cases = ((lambda: self.anchored("x", edit_anchor="absent"), NO_MATCH),
+                 (lambda: self.anchored("x", edit_anchor="row 1"), NO_MATCH),
+                 (lambda: self.anchored("x", edit_anchor=OLD.replace("\r\n", "\n")), NO_MATCH),
+                 (lambda: self.anchored("x", b"xaaa", edit_anchor="aa"), NO_MATCH),
+                 (lambda: self.anchored("x", edit_anchor=""), 28),
+                 (lambda: self.anchored("x", edit_anchor="\ud800"), 28),
+                 (lambda: self.anchored("x", edit_anchor=None), 28),
+                 (lambda: self.anchored("x", edit_anchor="a" * (CANDIDATE_LIMIT + 1)), 28),
+                 (lambda: dict(self.config("x"), edit_anchor="old"), 28),
+                 (lambda: self.anchored("x", model=dict(external, url="http://10.0.0.1:1/v1")), 28),
+                 (lambda: self.anchored("x", model=external, allow_external_transfer=True), 28))
+        for index, (make, code) in enumerate(cases):
+            with self.subTest(case=index), chdir(self.root), patch.dict(os.environ, HARNESS_ROLE="executor"):
+                path = self.root/"config.json"
+                path.write_text(json.dumps(make()))
+                before = Path("a.txt").read_bytes()
+                out, err = StringIO(), StringIO()
+                with patch.object(worker, "Native") as native, redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(worker.main(str(path)), code)
+                native.assert_not_called()
+                self.assertEqual((out.getvalue(), err.getvalue(), Path("a.txt").read_bytes()), ("", "", before))
+
+    def test_anchor_executor_replaces_only_selected_fragment(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        (self.root/"b.txt").write_text("untouched")
+        loop = "http://127.0.0.1:1/v1"
+        new = lambda text: json.dumps({"new": text})
+        cases = ((loop, "```json\n" + new(NEW) + "\n```", 0, EXPECTED),
+                 ("http://localhost:1/v1", new(NEW), 0, EXPECTED),
+                 ("http://[::1]:1/v1", new(NEW), 0, EXPECTED),
+                 (loop, exact(OLD, NEW), BAD_SHAPE, SOURCE),
+                 (loop, new(OLD), BAD_SHAPE, SOURCE),
+                 (loop, json.dumps({"new": NEW, "path": "b.txt"}), BAD_SHAPE, SOURCE),
+                 (loop, '{"new":1}', BAD_SHAPE, SOURCE),
+                 (loop, '{"new":"\\ud800"}', BAD_SHAPE, SOURCE),
+                 (loop, new("z" * CANDIDATE_LIMIT), BAD_SHAPE, SOURCE),
+                 (loop, "Sure: " + new(NEW), BAD_JSON, SOURCE))
+        for url, answer, code, content in cases:
+            with self.subTest(url=url, answer=answer[:30]), chdir(self.root), \
+                    patch.dict(os.environ, HARNESS_ROLE="executor"):
+                config = self.anchored(answer)
+                config["model"] = dict(config["model"], url=url)
+                stub, briefs = self.stub_native(answer)
+                with patch.object(worker, "Native", stub):
+                    if code == 0:
+                        self.assertEqual(worker.perform(config), 0)
+                    else:
+                        self.assertRejected(code, worker.perform, config)
+                self.assertEqual(Path("a.txt").read_bytes(), content)
+                self.assertEqual(Path("b.txt").read_text(), "untouched")
+                self.assertEqual(set(briefs[0]), {"task", "filename", "content", "selected_fragment",
+                                                  "previous_check", "response"})
+                self.assertEqual((briefs[0]["content"], briefs[0]["selected_fragment"]), (SOURCE.decode(), OLD))
+
+    def test_anchor_executor_refuses_stale_target(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        file = self.root/"a.txt"
+        with chdir(self.root), patch.dict(os.environ, HARNESS_ROLE="executor"):
+            config = self.anchored("x")
+            stub, _ = self.stub_native(json.dumps({"new": NEW}), lambda: file.write_bytes(SOURCE + b"extra\r\n"))
+            with patch.object(worker, "Native", stub):
+                self.assertRejected(STALE_TARGET, worker.perform, config)
+        self.assertEqual(file.read_bytes(), SOURCE + b"extra\r\n")
+
+    def test_anchor_review_keeps_existing_brief_and_verdict(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        # The reviewer sees the edited file, where the anchor may no longer occur.
+        for content, answer, code in ((SOURCE, '{"approved":true}', 0), (EXPECTED, '{"approved":false}', 1),
+                                      (EXPECTED, json.dumps({"new": NEW}), BAD_SHAPE)):
+            with self.subTest(answer=answer), chdir(self.root), patch.dict(os.environ, HARNESS_ROLE="review"):
+                config = self.anchored(answer, content)
+                stub, briefs = self.stub_native(answer)
+                with patch.object(worker, "Native", stub):
+                    if code in (0, 1):
+                        self.assertEqual(worker.perform(config), code)
+                    else:
+                        self.assertRejected(code, worker.perform, config)
+                self.assertEqual(set(briefs[0]), {"task", "filename", "content", "previous_check", "response"})
+                self.assertEqual(briefs[0]["content"], content.decode().replace("\r\n", "\n"))
+                self.assertEqual(Path("a.txt").read_bytes(), content)
+
     def test_exact_cli_no_match_is_silent(self):
         config = self.root/"config.json"
         config.write_text(json.dumps(dict(self.config(exact("SECRET", "x")), edit_mode="exact_replace")))
@@ -374,7 +466,14 @@ class NativeTests(unittest.TestCase):
             prepare("mixed", dict(local_model, edit_mode="exact_replace"), cloud_model)
             self.assertEqual(route_config("mixed", "local")["edit_mode"], "exact_replace")
             self.assertNotIn("edit_mode", route_config("mixed", "cloud"))
+            prepare("anchor", dict(local_model, edit_mode="exact_replace", edit_anchor="a - b"))
+            self.assertEqual(route_config("anchor", "local")["edit_anchor"], "a - b")
+            private = {"model": {"url": "http://10.0.0.1:1/v1", "id": "m"}}
             for name, local, cloud, message in (
+                    ("cloud-anchor", local_model, dict(cloud_model, edit_anchor="x"), "local-only"),
+                    ("private-anchor", dict(private, edit_mode="exact_replace", edit_anchor="x"), None, "loopback"),
+                    ("modeless-anchor", dict(local_model, edit_anchor="x"), None, "exact replacement"),
+                    ("empty-anchor", dict(local_model, edit_mode="exact_replace", edit_anchor=""), None, "edit_anchor"),
                     ("cloud", None, dict(cloud_model, edit_mode="exact_replace"), "local-only"),
                     ("both", local_model, dict(cloud_model, edit_mode="exact_replace"), "local-only"),
                     ("unknown", dict(local_model, edit_mode="fuzzy"), None, "edit mode"),
