@@ -1,0 +1,418 @@
+{
+  "fixtures": {
+    "version": 1,
+    "expected_harness_sha": "bc3da8efe16512756332719b876de4edf92a24f0",
+    "cases": [
+      {
+        "id": "retry-status",
+        "fn": "ShouldRetry",
+        "task": "Implement a retry decision for a client receiving HTTP responses. Return true only for HTTP 429 or status 500 through 599 inclusive, when 0 <= attemptsMade < maxAttempts and maxAttempts is positive. Return false otherwise. Keep the function signature, use no imports, and replace only the selected function.",
+        "starter": "package bench\n\nfunc ShouldRetry(status, attemptsMade, maxAttempts int) bool {\n return status >= 500 && attemptsMade <= maxAttempts\n}\n",
+        "reference": "package bench\n\nfunc ShouldRetry(status, attemptsMade, maxAttempts int) bool {\n return maxAttempts > 0 && attemptsMade >= 0 && attemptsMade < maxAttempts && (status == 429 || (status >= 500 && status <= 599))\n}\n",
+        "tests": "package bench\nimport (\"testing\"; \"math\")\nfunc TestBehavior(t *testing.T) {\n for _, c := range []struct{s,a,m int;want bool}{{200,0,3,false},{404,0,3,false},{429,0,3,true},{500,0,3,true},{599,1,3,true},{600,1,3,false},{503,3,3,false}} { if got:=ShouldRetry(c.s,c.a,c.m);got!=c.want {t.Errorf(\"%v got %t\",c,got)} }\n}\nfunc TestIndependent(t *testing.T) {\n for _, c := range []struct{s,a,m int;want bool}{{429,-1,2,false},{499,0,1,false},{503,0,0,false},{503,0,-1,false},{429,math.MaxInt-1,math.MaxInt,true},{500,math.MaxInt,math.MaxInt,false},{math.MaxInt,0,1,false}} { if got:=ShouldRetry(c.s,c.a,c.m);got!=c.want {t.Errorf(\"%v got %t\",c,got)} }\n}\n"
+      },
+      {
+        "id": "unique-positive",
+        "fn": "UniquePositive",
+        "task": "Return positive event IDs in first-occurrence order, with each ID appearing only once. Exclude zero and negatives. Do not mutate or share storage with the input; even for nil input or no results return a non-nil empty slice. Keep the function signature, use no imports, and replace only the selected function.",
+        "starter": "package bench\n\nfunc UniquePositive(ids []int) []int {\n return ids\n}\n",
+        "reference": "package bench\n\nfunc UniquePositive(ids []int) []int {\n out := make([]int, 0, len(ids))\n seen := make(map[int]bool, len(ids))\n for _, id := range ids { if id > 0 && !seen[id] { seen[id] = true; out = append(out,id) } }\n return out\n}\n",
+        "tests": "package bench\nimport (\"testing\"; \"slices\"; \"math\")\nfunc TestBehavior(t *testing.T) {\n for _,c:=range []struct{in,want []int}{{[]int{3,0,-1,3,2,7,2},[]int{3,2,7}},{nil,[]int{}},{[]int{-1,0},[]int{}},{[]int{4,2,4,2},[]int{4,2}}} { if got:=UniquePositive(c.in);got==nil||!slices.Equal(got,c.want) {t.Errorf(\"%v got %#v\",c,got)} }\n}\nfunc TestIndependent(t *testing.T) {\n ids:=[]int{2,1,math.MaxInt,1,math.MinInt}\n before:=append([]int(nil),ids...)\n out:=UniquePositive(ids)\n if !slices.Equal(out,[]int{2,1,math.MaxInt}) {t.Fatalf(\"output %v\",out)}\n if !slices.Equal(ids,before) {t.Fatal(\"input changed\")}\n out[0]=99\n if !slices.Equal(ids,before) {t.Fatal(\"result aliases input\")}\n}\n"
+      },
+      {
+        "id": "half-open-overlap",
+        "fn": "RangesOverlap",
+        "task": "Determine whether two half-open booking windows overlap: [startA,endA) and [startB,endB). A window with end <= start is invalid and returns false. Touching endpoints do not overlap. The arguments may be at either int64 extreme. Keep the function signature, use no imports, and replace only the selected function.",
+        "starter": "package bench\n\nfunc RangesOverlap(startA, endA, startB, endB int64) bool {\n return startA <= endB && startB <= endA\n}\n",
+        "reference": "package bench\n\nfunc RangesOverlap(startA, endA, startB, endB int64) bool {\n return startA < endA && startB < endB && startA < endB && startB < endA\n}\n",
+        "tests": "package bench\nimport (\"testing\";\"math\")\nfunc TestBehavior(t *testing.T) {\n for _,c:=range []struct{a,b,c,d int64;want bool}{{1,4,3,5,true},{1,4,4,8,false},{4,8,1,4,false},{1,9,2,3,true},{2,2,1,9,false},{4,3,0,10,false},{1,4,1,4,true},{0,5,7,9,false}} { if got:=RangesOverlap(c.a,c.b,c.c,c.d);got!=c.want {t.Errorf(\"%v got %t\",c,got)} }\n}\nfunc TestIndependent(t *testing.T) {\n if !RangesOverlap(math.MinInt64,math.MaxInt64,-1,0) {t.Error(\"extreme span\")}\n if RangesOverlap(math.MinInt64,0,0,math.MaxInt64) {t.Error(\"extreme touching\")}\n if RangesOverlap(math.MaxInt64,math.MinInt64,-1,0) {t.Error(\"reversed extreme window\")}\n if RangesOverlap(-10,-3,4,2) {t.Error(\"reversed second window\")}\n}\n"
+      },
+      {
+        "id": "first-failure",
+        "fn": "FirstFailure",
+        "task": "Return the zero-based index of the first failed processing step, represented by false. If there are no failures, including nil or empty input, return -1. Do not change the input. Keep the function signature, use no imports, and replace only the selected function.",
+        "starter": "package bench\n\nfunc FirstFailure(results []bool) int {\n for i, ok := range results { if ok { return i } }\n return 0\n}\n",
+        "reference": "package bench\n\nfunc FirstFailure(results []bool) int {\n for i, ok := range results { if !ok { return i } }\n return -1\n}\n",
+        "tests": "package bench\nimport (\"testing\";\"slices\")\nfunc TestBehavior(t *testing.T) {\n for _,c:=range []struct{in []bool;want int}{{nil,-1},{[]bool{},-1},{[]bool{true,true},-1},{[]bool{false,true},0},{[]bool{true,true,false,false},2},{[]bool{true,false,true,false},1}} { if got:=FirstFailure(c.in);got!=c.want {t.Errorf(\"%v got %d\",c,got)} }\n}\nfunc TestIndependent(t *testing.T) {\n in:=make([]bool,129)\n for i:=0;i<128;i++ {in[i]=true}\n before:=append([]bool(nil),in...)\n if FirstFailure(in)!=128 {t.Error(\"failed last element\")}\n if !slices.Equal(in,before) {t.Error(\"input mutated\")}\n}\n"
+      }
+    ]
+  },
+  "live": {
+    "version": 1,
+    "harness_sha": "bc3da8efe16512756332719b876de4edf92a24f0",
+    "mode": "live",
+    "cases": [
+      {
+        "id": "retry-status",
+        "fixture_sha256": "efd8920d6763ffbf40c7f03fbb01102671413489c9311cc3b98ce985b3b7c677",
+        "mode": "local-omo",
+        "decision": "exhausted",
+        "reason": "attempt_budget/review/independent/exit_1",
+        "elapsed_s": 21.095,
+        "starter_failed": true,
+        "reference_passed": true,
+        "source_unchanged": true,
+        "accepted_sha": null,
+        "upstream": {
+          "requests": 1,
+          "status": 200,
+          "rejected": 0
+        },
+        "receipt": {
+          "version": 1,
+          "decision": "exhausted",
+          "reason": "attempt_budget/review/independent/exit_1",
+          "base_sha": "36c34cd6bdc0f815ddd375c043f4fee88804890e",
+          "accepted_sha": null,
+          "policy_sha256": "b6597fda629697e00a5dc846c16c3ad32ab53a15cbebad743467c3754edda5cd",
+          "attempts": [
+            {
+              "attempt": 1,
+              "candidate_sha": "76d45cf6bff57ed1ba4d63564c2a8aa370b41a38",
+              "executor": {
+                "name": "local-omo",
+                "result": "pass"
+              },
+              "checks": [
+                {
+                  "role": "gate",
+                  "name": "shape",
+                  "result": "pass"
+                },
+                {
+                  "role": "gate",
+                  "name": "behavior",
+                  "result": "pass"
+                },
+                {
+                  "role": "review",
+                  "name": "independent",
+                  "result": "exit_1"
+                }
+              ],
+              "rollback_reason": "review/independent/exit_1",
+              "failure": {
+                "phase": "review",
+                "code": "exit_1",
+                "check": "independent",
+                "rollback_recorded": true,
+                "next_action": "stopped"
+              }
+            }
+          ],
+          "metering_by_role": {
+            "executor": {
+              "dispatches": 1,
+              "cost_reports": 0,
+              "token_reports": {
+                "input": 1,
+                "output": 1,
+                "cacheRead": 1,
+                "cacheWrite": 1,
+                "total": 1
+              },
+              "cost": null,
+              "usage": {
+                "input": 1444,
+                "output": 84,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 1528
+              }
+            },
+            "review": {
+              "dispatches": 1,
+              "cost_reports": 0,
+              "token_reports": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              },
+              "cost": null,
+              "usage": null
+            }
+          },
+          "unmetered_roles": [
+            "hermes",
+            "background"
+          ]
+        }
+      },
+      {
+        "id": "unique-positive",
+        "fixture_sha256": "626b06cfa4f84bacce6bbcfba0cd5c4c758b1fc4de1d37a10ea3f68589f2a944",
+        "mode": "local-omo",
+        "decision": "accepted",
+        "reason": "checks_passed",
+        "elapsed_s": 18.306,
+        "starter_failed": true,
+        "reference_passed": true,
+        "source_unchanged": true,
+        "accepted_sha": "776331d6e587c4b4867ea9092cd72172a8f4642a",
+        "upstream": {
+          "requests": 1,
+          "status": 200,
+          "rejected": 0
+        },
+        "receipt": {
+          "version": 1,
+          "decision": "accepted",
+          "reason": "checks_passed",
+          "base_sha": "4b09420b7478986ebb6eccc402f49682e1b2a27c",
+          "accepted_sha": "776331d6e587c4b4867ea9092cd72172a8f4642a",
+          "policy_sha256": "a2a988846923528db8d38fa188dd4fba7acdf6fc6fd528c90f5dd3cd8395d4a3",
+          "attempts": [
+            {
+              "attempt": 1,
+              "candidate_sha": "776331d6e587c4b4867ea9092cd72172a8f4642a",
+              "executor": {
+                "name": "local-omo",
+                "result": "pass"
+              },
+              "checks": [
+                {
+                  "role": "gate",
+                  "name": "shape",
+                  "result": "pass"
+                },
+                {
+                  "role": "gate",
+                  "name": "behavior",
+                  "result": "pass"
+                },
+                {
+                  "role": "review",
+                  "name": "independent",
+                  "result": "pass"
+                }
+              ]
+            }
+          ],
+          "metering_by_role": {
+            "executor": {
+              "dispatches": 1,
+              "cost_reports": 0,
+              "token_reports": {
+                "input": 1,
+                "output": 1,
+                "cacheRead": 1,
+                "cacheWrite": 1,
+                "total": 1
+              },
+              "cost": null,
+              "usage": {
+                "input": 1414,
+                "output": 111,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 1525
+              }
+            },
+            "review": {
+              "dispatches": 1,
+              "cost_reports": 0,
+              "token_reports": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              },
+              "cost": null,
+              "usage": null
+            }
+          },
+          "unmetered_roles": [
+            "hermes",
+            "background"
+          ]
+        }
+      },
+      {
+        "id": "half-open-overlap",
+        "fixture_sha256": "6239a674504cdea1bbe6b07f59f89fe73099413639abcb7921eb08f79c82eaf4",
+        "mode": "local-omo",
+        "decision": "accepted",
+        "reason": "checks_passed",
+        "elapsed_s": 12.556,
+        "starter_failed": true,
+        "reference_passed": true,
+        "source_unchanged": true,
+        "accepted_sha": "7bf04ffe4264cafce6fa017d0ba0609cbd2d8c10",
+        "upstream": {
+          "requests": 1,
+          "status": 200,
+          "rejected": 0
+        },
+        "receipt": {
+          "version": 1,
+          "decision": "accepted",
+          "reason": "checks_passed",
+          "base_sha": "348eee66dcf75b9d87b58f06e4d5c9c16c770c0d",
+          "accepted_sha": "7bf04ffe4264cafce6fa017d0ba0609cbd2d8c10",
+          "policy_sha256": "33dfeb59857da220bdbd956f408e3b40bb4ba8b46de32607d52dcde6a42d31b1",
+          "attempts": [
+            {
+              "attempt": 1,
+              "candidate_sha": "7bf04ffe4264cafce6fa017d0ba0609cbd2d8c10",
+              "executor": {
+                "name": "local-omo",
+                "result": "pass"
+              },
+              "checks": [
+                {
+                  "role": "gate",
+                  "name": "shape",
+                  "result": "pass"
+                },
+                {
+                  "role": "gate",
+                  "name": "behavior",
+                  "result": "pass"
+                },
+                {
+                  "role": "review",
+                  "name": "independent",
+                  "result": "pass"
+                }
+              ]
+            }
+          ],
+          "metering_by_role": {
+            "executor": {
+              "dispatches": 1,
+              "cost_reports": 0,
+              "token_reports": {
+                "input": 1,
+                "output": 1,
+                "cacheRead": 1,
+                "cacheWrite": 1,
+                "total": 1
+              },
+              "cost": null,
+              "usage": {
+                "input": 650,
+                "output": 69,
+                "cacheRead": 817,
+                "cacheWrite": 0,
+                "total": 1536
+              }
+            },
+            "review": {
+              "dispatches": 1,
+              "cost_reports": 0,
+              "token_reports": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              },
+              "cost": null,
+              "usage": null
+            }
+          },
+          "unmetered_roles": [
+            "hermes",
+            "background"
+          ]
+        }
+      },
+      {
+        "id": "first-failure",
+        "fixture_sha256": "0b0ef73aed3d0b62c5476a05a7c2cc3ecc830fc333681ca3f8fdeb4b658b0a3b",
+        "mode": "local-omo",
+        "decision": "accepted",
+        "reason": "checks_passed",
+        "elapsed_s": 12.039,
+        "starter_failed": true,
+        "reference_passed": true,
+        "source_unchanged": true,
+        "accepted_sha": "a8405492a0a7f80603073b4d213be681675efccc",
+        "upstream": {
+          "requests": 1,
+          "status": 200,
+          "rejected": 0
+        },
+        "receipt": {
+          "version": 1,
+          "decision": "accepted",
+          "reason": "checks_passed",
+          "base_sha": "a390a44ae8d31e9295be5ddda42555fb0dbe6b4b",
+          "accepted_sha": "a8405492a0a7f80603073b4d213be681675efccc",
+          "policy_sha256": "e27142ca98e8481155310ba1866e305e2e709e199052c71fd76096a487bbaa9a",
+          "attempts": [
+            {
+              "attempt": 1,
+              "candidate_sha": "a8405492a0a7f80603073b4d213be681675efccc",
+              "executor": {
+                "name": "local-omo",
+                "result": "pass"
+              },
+              "checks": [
+                {
+                  "role": "gate",
+                  "name": "shape",
+                  "result": "pass"
+                },
+                {
+                  "role": "gate",
+                  "name": "behavior",
+                  "result": "pass"
+                },
+                {
+                  "role": "review",
+                  "name": "independent",
+                  "result": "pass"
+                }
+              ]
+            }
+          ],
+          "metering_by_role": {
+            "executor": {
+              "dispatches": 1,
+              "cost_reports": 0,
+              "token_reports": {
+                "input": 1,
+                "output": 1,
+                "cacheRead": 1,
+                "cacheWrite": 1,
+                "total": 1
+              },
+              "cost": null,
+              "usage": {
+                "input": 623,
+                "output": 55,
+                "cacheRead": 817,
+                "cacheWrite": 0,
+                "total": 1495
+              }
+            },
+            "review": {
+              "dispatches": 1,
+              "cost_reports": 0,
+              "token_reports": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              },
+              "cost": null,
+              "usage": null
+            }
+          },
+          "unmetered_roles": [
+            "hermes",
+            "background"
+          ]
+        }
+      }
+    ]
+  },
+  "machine": "Apple M4, MacBook Air, 32 GiB",
+  "model": "Qwen3.5-9B-4bit via local oMLX and OmO",
+  "notes": "Four fresh synthetic fixtures, one request each, no cloud fallback. No macOS OS sandbox claim."
+}
