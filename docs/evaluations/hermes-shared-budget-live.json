@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "date": "2026-12-06",
+  "tested_commit": "c2e2ee1e177c7a0f25a0ce1ef5a47f88d1c16747",
+  "mode": "Real Hermes AIAgent, registered engineering job_start over stdio MCP, OmO native and local Inkling on oMLX",
+  "data": "synthetic task; one exposed MCP tool; grammar constrained its expected call",
+  "results": {
+    "provider_requests_seen": 1,
+    "provider_successful_requests": 1,
+    "cloud_requests": 0,
+    "shared_next_dispatch_token_threshold": 1,
+    "hermes_launch_tokens": 3514,
+    "hermes_launch_requests_attributed": 1,
+    "controller_decision": "exhausted",
+    "controller_reason": "hermes_budget_exhausted",
+    "controller_executor_dispatches": 0,
+    "controller_review_dispatches": 0,
+    "accepted_sha": null,
+    "source_unchanged": true
+  },
+  "limits": [
+    "First admitted request can exceed threshold. No new provider request allowed afterward.",
+    "Hermes retried the local refusal without network dispatch and ended on budget exhaustion.",
+    "Background model calls deliberately disabled in this isolated run; no broader coverage claimed."
+  ]
+}
