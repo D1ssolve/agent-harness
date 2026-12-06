@@ -16,7 +16,8 @@ from pathlib import Path
 from unittest import mock
 
 from harness.controller import isolation
-from harness.controller.loop import ConditionalGate, Gate, Policy, Route, cancel, native_diagnostic, run, status
+from harness.controller.loop import (ConditionalGate, Gate, Policy, Route, _metering_by_role, cancel,
+                                    native_diagnostic, run, status)
 from test_omo_chat import FAKE
 
 
@@ -249,6 +250,7 @@ class LoopTests(unittest.TestCase):
         self.assertTrue(any(e["stage"] == "recovered" for e in s["events"]))
         self.assertFalse(any((self.folder / "scratch").iterdir()))
         self.assertEqual(s["verification_receipt"]["attempts"][0]["executor"]["result"], "no_result")
+        self.assertEqual(s["verification_receipt"]["metering_by_role"]["executor"]["dispatches"], 2)
 
     def test_cancel_and_concurrent_resume(self):
         p = replace(self.policy, routes=(Route("slow", python("import time; time.sleep(60)")),))
@@ -286,6 +288,52 @@ class LoopTests(unittest.TestCase):
         self.assertIsNone(s["cost"])
         self.assertEqual(s["metering"]["cost_reports"], 1)
         self.assertEqual(s["metering"]["observed_cost"], .25)
+
+    def test_metering_by_role_requires_per_role_coverage(self):
+        events = [
+            {"stage": "executor"},
+            {"stage": "executor_result", "metrics": {"tokens": {"input": 3, "total": 3, "reasoning": 9}, "cost": .5,
+                                                     "route": {"provider": "p", "model": "m"}}},
+            {"stage": "gate"}, {"stage": "gate_result", "metrics": {"tokens": {"input": 100}, "cost": 9}},
+            {"stage": "review"},
+            {"stage": "review_result", "metrics": {"tokens": {"input": 1}, "cost": 0, "review_finding": "none"}},
+            {"stage": "rollback", "reason": "review/review/exit_1"},
+            {"stage": "executor"},
+            {"stage": "executor_result", "metrics": {"tokens": {"input": 4, "output": 1}, "cost": .25}},
+            {"stage": "review"},  # Interrupted: started without a persisted result.
+        ]
+        zero = dict.fromkeys(("input", "output", "cacheRead", "cacheWrite", "total"), 0)
+        self.assertEqual(_metering_by_role(events), {
+            "executor": {"dispatches": 2, "cost_reports": 2, "cost": .75, "usage": {"input": 7},
+                         "token_reports": {**zero, "input": 2, "output": 1, "total": 1}},
+            "review": {"dispatches": 2, "cost_reports": 1, "cost": None, "usage": None,
+                       "token_reports": {**zero, "input": 1}},
+        })
+        empty = {"dispatches": 0, "cost_reports": 0, "cost": None, "usage": None, "token_reports": zero}
+        self.assertEqual(_metering_by_role([{"stage": "queued"}]), {"executor": empty, "review": empty})
+
+    def test_receipt_reports_metering_by_role(self):
+        def report(usage):
+            return ("import os; from pathlib import Path;"
+                    f"Path(os.environ['HARNESS_METRICS_FILE']).write_text({json.dumps(usage)!r});")
+        worker = Route("writer", python(report({"tokens": {"input": 2, "output": 0, "total": 2}, "cost": 0})
+                                        + "Path('value').write_text('42')"))
+        reviewer = Gate("metered", python(report({"tokens": {"input": 5, "cacheRead": 1}, "raw": "SENSITIVE"})))
+        s = self.run_job(routes=(worker,), reviewer=reviewer)
+        self.assertEqual(s["status"], "accepted")
+        self.assertEqual((s["usage"], s["cost"]), ({"input": 7}, None))
+        receipt = s["verification_receipt"]
+        self.assertEqual([c["result"] for c in receipt["attempts"][0]["checks"]], ["pass", "pass"])
+        zero = dict.fromkeys(("input", "output", "cacheRead", "cacheWrite", "total"), 0)
+        self.assertEqual(receipt["metering_by_role"], {
+            "executor": {"dispatches": 1, "cost_reports": 1, "cost": 0,
+                         "usage": {"input": 2, "output": 0, "total": 2},
+                         "token_reports": {**zero, "input": 1, "output": 1, "total": 1}},
+            "review": {"dispatches": 1, "cost_reports": 0, "cost": None, "usage": {"input": 5, "cacheRead": 1},
+                       "token_reports": {**zero, "input": 1, "cacheRead": 1}},
+        })
+        self.assertEqual(receipt["unmetered_roles"], ["hermes", "background"])
+        self.assertNotIn("SENSITIVE", (self.folder / "state.json").read_text())
 
     def test_invalid_metrics_are_unknown(self):
         for name, snippet in (

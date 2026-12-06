@@ -579,6 +579,31 @@ def _candidate(folder, tree, state, allowed):
     return _git(folder, tree, "rev-parse", "HEAD").decode().strip(), "pass"
 
 
+def _metering_by_role(events):
+    """Per-role report from persisted events. A start without a result stays in the denominator."""
+    report = {}
+    for role in ("executor", "review"):
+        dispatches = cost_reports = cost = 0
+        tokens, counts = {}, dict.fromkeys(TOKEN_FIELDS, 0)
+        for event in events:
+            if event["stage"] == role:
+                dispatches += 1
+            elif event["stage"] == role + "_result":
+                metrics = event.get("metrics") or {}
+                if "cost" in metrics:
+                    cost_reports += 1
+                    cost += metrics["cost"]
+                for k, v in (metrics.get("tokens") or {}).items():
+                    if k in counts:
+                        counts[k] += 1
+                        tokens[k] = tokens.get(k, 0) + v
+        report[role] = dict(
+            dispatches=dispatches, cost_reports=cost_reports, token_reports=counts,
+            cost=cost if dispatches and cost_reports == dispatches else None,
+            usage={k: v for k, v in tokens.items() if counts[k] == dispatches} or None)
+    return report
+
+
 def _receipt(state, policy):
     """Summarize controller observations without copying commands, logs or task text."""
     attempts = {}
@@ -621,6 +646,8 @@ def _receipt(state, policy):
                 attempt["check_feedback"] = event["feedback"]
     result = dict(version=1, decision=state["status"], reason=state["reason"], base_sha=state["base"],
                   accepted_sha=state["commit"], policy_sha256=state["policy"], attempts=list(attempts.values()))
+    result["metering_by_role"] = _metering_by_role(state["events"])
+    result["unmetered_roles"] = ["hermes", "background"]
     if policy.isolation != "none":
         result["isolation"] = policy.isolation
     if policy.native_proposal_only:
