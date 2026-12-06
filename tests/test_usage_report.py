@@ -1,0 +1,117 @@
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from harness.controller.loop import Gate, Policy, Route, run
+from harness.evaluation.usage_report import build_report
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class UsageReportTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, "-m", "harness.evaluation", "usage-report", *map(str, args)],
+                              cwd=ROOT, capture_output=True, text=True, timeout=15)
+
+    def test_real_controller_limit_and_plugin_ledger_in_the_cli(self):
+        repo = self.root / "source"
+        repo.mkdir()
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "-c", "core.hooksPath=/dev/null", *args], cwd=repo, check=True, capture_output=True)
+        git("init", "-q")
+        (repo / "value").write_text("0")
+        git("add", "value")
+        git("commit", "-qm", "fixture")
+        def step(code):
+            return (sys.executable, "-I", "-c", code)
+        writer = Route("write", step("import os;from pathlib import Path;"
+            "Path('value').write_text('1');"
+            """Path(os.environ['HARNESS_METRICS_FILE']).write_text('{"tokens":{"input":5,"output":0,"total":5}}')"""))
+        reviewer = Gate("review", step("raise SystemExit(99)"))
+        statefile = self.root / "run"
+        basic = Gate("basic", step("from pathlib import Path;assert Path('value').read_text()=='1'"))
+        result = run(repo, statefile, Policy((writer,), (basic,), reviewer, ("value",),
+                                             max_tokens_by_role={"review": 0}))
+        self.assertEqual(result["reason"], "token_budget/review")
+        spec = importlib.util.spec_from_file_location("hermes_meter_fixture",
+            ROOT / "integrations/hermes/plugins/omo-sessions/__init__.py")
+        plugin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plugin)
+        source = statefile / "state.json"
+        ledger = self.root / "ledger/usage.sqlite3"
+        fields = dict(api_request_id="private-transaction-id", messages="private prompt")
+        measured = dict(fields, usage=dict(prompt_tokens=0, output_tokens=0, total_tokens=0))
+        plugin.record(ledger, "direct", False, dict(api_request_id="without-post"))
+        plugin.record(ledger, "direct", True, measured)
+        plugin.record(ledger, "direct", True, measured)
+        plugin.record(ledger, "aux", True, dict(measured, retry_count=0, turn_id=None))
+        plugin.record(ledger, "aux", True, dict(fields, retry_count=1, turn_id=None,
+                                               usage=dict(total_tokens=4)))
+        plugin.record(ledger, "aux", True, dict(fields, retry_count=2, turn_id="private-turn"))
+        before = (source.read_bytes(), ledger.read_bytes())
+        proc = self.cli("--receipt", source, "--hermes-ledger", ledger)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["controller"]["budget_stop"], "token_budget/review")
+        executor = report["controller"]["roles"]["executor"]
+        self.assertEqual(executor["tokens"]["output_tokens"], dict(status="complete", measured=1, total=0))
+        self.assertIsNone(executor["reported_cost_usd"]["total"])
+        review = report["controller"]["roles"]["review"]
+        self.assertEqual(review["next_dispatch_token_limit"], 0)
+        self.assertEqual(review["tokens"]["total_tokens"]["status"], "not_observed")
+        h = report["hermes"]
+        self.assertFalse(h["budgets_enforced_by_report"])
+        self.assertEqual(h["roles"]["direct"]["tokens"]["total_tokens"],
+                         dict(status="partial", measured=1, total=None, known_subtotal=0))
+        self.assertEqual(h["roles"]["aux_background"]["tokens"]["total_tokens"],
+                         dict(status="complete", measured=2, total=4))
+        self.assertEqual(h["roles"]["aux_turn"]["tokens"]["total_tokens"]["status"], "unknown")
+        self.assertIsNone(report["cross_source_total"])
+        self.assertNotIn("private", proc.stdout)
+        self.assertEqual(before, (source.read_bytes(), ledger.read_bytes()))
+        self.assertEqual((repo / "value").read_text(), "0")
+
+    def test_partial_and_malformed_usage_does_not_invent_totals(self):
+        path = self.root / "receipt.json"
+        path.write_text(json.dumps(dict(version=1, decision="exhausted", reason="token_unknown/executor",
+            max_tokens_by_role=dict(executor=10, review=True),
+            metering_by_role={"executor": dict(dispatches=3, token_reports=dict(total=2, output=3, input=5),
+                                              usage=dict(total=7, input=9, output=False),
+                                              cost_reports=1, cost=2)})))
+        report = build_report(receipt=path)
+        self.assertEqual(report["controller"]["budget_stop"], "token_unknown/executor")
+        item = report["controller"]["roles"]["executor"]
+        for metric in item["tokens"].values():
+            self.assertIsNone(metric["total"])
+        self.assertEqual(item["tokens"]["total_tokens"]["status"], "partial")
+        self.assertEqual(item["tokens"]["prompt_tokens"]["status"], "unknown")
+        self.assertIsNone(item["reported_cost_usd"]["total"])
+        self.assertIsNone(report["controller"]["roles"]["review"]["next_dispatch_token_limit"])
+        self.assertEqual(report["hermes"]["status"], "not_provided")
+
+    def test_legacy_unavailable_and_bad_ledger(self):
+        receipt = self.root / "receipt"
+        ledger = self.root / "database"
+        receipt.write_text('{"version": 1,"decision":"accepted"}')
+        ledger.write_text("private corrupt sqlite")
+        proc = self.cli("--receipt", receipt, "--hermes-ledger", ledger)
+        self.assertEqual(proc.returncode, 1)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["controller"]["status"], "legacy_no_role_metering")
+        self.assertEqual(report["hermes"]["status"], "unavailable")
+        self.assertNotIn("private", proc.stdout + proc.stderr)
+        self.assertFalse((self.root / "missing").exists())
+        self.assertEqual(self.cli("--receipt", self.root / "missing").returncode, 1)
+        receipt.write_text('{"version":true}')
+        self.assertEqual(self.cli("--receipt", receipt).returncode, 1)
+        self.assertEqual(self.cli().returncode, 2)
