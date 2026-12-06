@@ -17,9 +17,9 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from harness.controller import live_worktree, loop
-from harness.omo import dialogue, workflows
+from harness.omo import dialogue, execution_plan, workflows
 from harness.omo.native import Native
-from harness.workspace import binding, scope_dir, session_binding
+from harness.workspace import authorized, binding, scope_dir, session_binding
 
 CONTROLLER = ROOT / "harness/controller"
 
@@ -152,6 +152,7 @@ def launch(folder):
 TOOLS = {
     "omo_sessions": ("List native engineering runs in this workspace, including progress and waiting state.", None),
     "omo_health": ("Probe the installed OmO RPC without a provider call.", None),
+    "omo_execution_plan": ("Preview the execution environment. Does not launch a model, Docker, or host tools. A selected worktree is used only on explicit request.", "operation"),
     "omo_workflows": ("Discover native workflows for a project, their intended use, availability and tool policy. No model call.", "project"),
     "job_start": ("Run an operator-provisioned job in isolation.", "job"),
     "job_status": ("Read durable run state and candidate commit.", "run_id"),
@@ -405,6 +406,17 @@ def handle_dialogue(control, name, args):
 
 
 def call(control, name, args, *, selected=None):
+    if name == "omo_execution_plan":
+        if not isinstance(args, dict) or "operation" not in args or set(args) - {"operation", "use_selected_worktree"}:
+            raise ValueError("invalid_execution_plan_request")
+        use_selected = args.get("use_selected_worktree", False)
+        current = None
+        if use_selected is True and selected is not None:
+            if binding(selected["root"]) != selected:
+                raise ValueError("worktree_changed")
+            if authorized(control, selected):
+                current = selected
+        return execution_plan.preview(args["operation"], use_selected_worktree=use_selected, selected=current)
     if selected:
         if binding(selected["root"]) != selected:
             raise ValueError("worktree_changed")
@@ -547,11 +559,16 @@ def serve(control):
                     "required": [field] if field else [], "additionalProperties": False}}
                     for key, (desc, field) in TOOLS.items()]}
                 for item in result["tools"]:
-                    if item["name"] in ("job_status", "omo_workflows", "omo_wait", "omo_sessions"):
+                    if item["name"] in ("job_status", "omo_workflows", "omo_wait", "omo_sessions", "omo_execution_plan"):
                         item["annotations"] = {"readOnlyHint": True}
                     schema = item["inputSchema"]
                     intent = {"type":"string", "enum": list(workflows.INTENTS),
                               "description":"Classify the requested outcome. An explicitly named workflow takes priority."}
+                    if item["name"] == "omo_execution_plan":
+                        schema["properties"]["operation"]["enum"] = list(execution_plan.OPERATIONS)
+                        schema["properties"]["use_selected_worktree"] = {
+                            "type": "boolean", "default": False,
+                            "description": "True only when the user explicitly requested the selected, authorized worktree."}
                     if item["name"] == "omo_sessions":
                         schema["properties"].update(page={"type":"integer","minimum":1}, prefix={"type":"string"})
                     if item["name"] == "omo_workflows":
