@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness.omo.native import Native, NativeError
+from harness.controller import local_response
 
 CANDIDATE_LIMIT = 128000
 # Worst-case JSON escaping (\u00XX per byte) of a full-size candidate plus envelope slack.
@@ -84,10 +85,10 @@ def locate(original, old):
     return start
 
 
-def parse_exact(answer, original, anchor=None):
+def parse_exact(answer, original, anchor=None, *, fenced=True):
     """Exactly {"old": str, "new": str}, or {"new": str} when a trusted anchor supplies old;
     returns `original` bytes with the single occurrence of old replaced."""
-    result = _decode(answer, fenced=True)
+    result = _decode(answer, fenced=fenced)
     fields = {"new"} if anchor else {"old", "new"}
     if type(result) is not dict or set(result) != fields or any(type(result[key]) is not str for key in fields):
         raise InvalidAnswer(BAD_SHAPE)
@@ -191,8 +192,9 @@ def write_if_unchanged(name, file, identity, original, data):
 
 
 def perform(config):
-    model = route(config)
     review = os.environ["HARNESS_ROLE"] == "review"
+    local_address = local_response.endpoint(config, review=review)
+    model = config["model"] if local_address else route(config)
     exact = exact_mode(config) and not review
     anchor = edit_anchor(config)
     file = target(config["file"])
@@ -220,6 +222,20 @@ def perform(config):
     if exact and anchor:
         fields["selected_fragment"] = config["edit_anchor"]
     brief = json.dumps(fields)
+    if local_address:
+        tokens = {}
+        try:
+            answer = local_response.complete(model, local_address, brief, tokens)
+        finally:
+            metrics = os.environ.get("HARNESS_METRICS_FILE")
+            if tokens and metrics:
+                try:
+                    Path(metrics).write_text(json.dumps({"tokens": tokens, "cost": None}))
+                except OSError:
+                    pass
+        data = parse_exact(answer, original, anchor, fenced=False)
+        write_if_unchanged(config["file"], file, identity, original, data)
+        return 0
     with tempfile.TemporaryDirectory() as tmp, Native(Path(tmp), model=model,
             binary=config["omo"], seconds=config.get("timeout", 60)) as rpc:
         try:
@@ -251,7 +267,7 @@ def main(config_path):
                  "invalid_permission_preset": 23, "unexpected_project_trust": 23,
                  "model_mismatch": 24, "unsupported_rpc": 25, "empty_answer": 26}
         return codes.get(str(error), 27)
-    except InvalidAnswer as error:
+    except (InvalidAnswer, local_response.LocalResponseError) as error:
         return error.code
     except (KeyError, ValueError, TypeError):
         return 28

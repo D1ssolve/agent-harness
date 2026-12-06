@@ -655,6 +655,9 @@ def _metering_by_role(events):
 _WORKER_FAILURES = {
     "exit_30": "invalid_response_json", "exit_31": "invalid_response_shape",
     "exit_32": "source_fragment_not_unique", "exit_33": "source_changed",
+    "exit_34": "local_response_timeout", "exit_35": "local_response_incomplete",
+    "exit_36": "local_response_empty", "exit_37": "local_response_protocol",
+    "exit_38": "local_response_unavailable",
 }
 _CANDIDATE_FAILURES = frozenset({
     "scope_violation", "no_changes", "proposal_missing", "proposal_rejected", "unsupported_file_type",
