@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "bounded-add",
+      "fn": "AddWithin",
+      "task": "Add two signed int64 offsets. If their mathematical sum exceeds int64 bounds, return (0,false), else return the exact sum and true. Both signs and zero are allowed. Keep the exact signature, add no imports, and replace only the selected function.",
+      "starter": "package bench\n\nfunc AddWithin(a,b int64) (int64,bool) {\n return a + b, true\n}\n",
+      "reference": "package bench\n\nfunc AddWithin(a,b int64) (int64,bool) {\n const max = int64(1<<63-1); const min = -max-1; if b > 0 && a > max-b || b < 0 && a < min-b { return 0,false }; return a+b,true\n}\n",
+      "tests": "package bench\nimport (\"testing\"; \"math\"; \"slices\")\nvar _ = math.MaxInt64\nvar _ = slices.Equal[[]int,int]\nfunc TestBehavior(t *testing.T) { if v,ok:=AddWithin(41,-3); v!=38||!ok {t.Fatal(\"normal\")}; if v,ok:=AddWithin(math.MaxInt64,2); v!=0||ok {t.Fatal(\"positive overflow\")} }\nfunc TestIndependent(t *testing.T) { if v,ok:=AddWithin(0,math.MinInt64); v!=math.MinInt64||!ok {t.Fatal(\"min exact\")}; if v,ok:=AddWithin(-1,math.MinInt64); v!=0||ok {t.Fatal(\"negative overflow\")}; if v,ok:=AddWithin(math.MinInt64,math.MaxInt64); v!=-1||!ok {t.Fatal(\"signs\")} }\n"
+    },
+    {
+      "id": "latest-max",
+      "fn": "LatestMax",
+      "task": "Return the index of the last occurrence of the largest entry in measurements. Return -1 for nil or empty. Do not mutate input. Keep the exact signature, add no imports, and replace only the selected function.",
+      "starter": "package bench\n\nfunc LatestMax(measurements []int) int {\n best:=0; for i,v:=range measurements { if v > measurements[best] { best=i } }; return best\n}\n",
+      "reference": "package bench\n\nfunc LatestMax(measurements []int) int {\n best:=-1; for i,v:=range measurements { if best<0 || v>=measurements[best] { best=i } }; return best\n}\n",
+      "tests": "package bench\nimport (\"testing\"; \"math\"; \"slices\")\nvar _ = math.MaxInt64\nvar _ = slices.Equal[[]int,int]\nfunc TestBehavior(t *testing.T) { if LatestMax([]int{3,7,2,7,1})!=3 || LatestMax(nil)!=-1 {t.Fatal(\"last\")} }\nfunc TestIndependent(t *testing.T) { a:=[]int{math.MinInt,math.MinInt}; if LatestMax(a)!=1 || !slices.Equal(a,[]int{math.MinInt,math.MinInt}) {t.Fatal(\"all minimum\")}; if LatestMax([]int{-6,-4,-9})!=1 || LatestMax([]int{0})!=0 {t.Fatal(\"boundaries\")} }\n"
+    },
+    {
+      "id": "escape-delimiter",
+      "fn": "SplitAtColon",
+      "task": "Return the byte index of the first colon not escaped by an odd number of consecutive backslashes immediately before it, or -1 if none. A backslash is the ASCII byte 92. Keep the exact signature, add no imports, and replace only the selected function.",
+      "starter": "package bench\n\nfunc SplitAtColon(s string) int {\n for i:=range len(s) { if s[i]==58 { return i } }; return -1\n}\n",
+      "reference": "package bench\n\nfunc SplitAtColon(s string) int {\n n:=0; for i:=0;i<len(s);i++ { switch s[i] {case 92: n++; default: if s[i]==58 && n%2==0 { return i }; n=0} }; return -1\n}\n",
+      "tests": "package bench\nimport (\"testing\"; \"math\"; \"slices\")\nvar _ = math.MaxInt64\nvar _ = slices.Equal[[]int,int]\nfunc TestBehavior(t *testing.T) { if SplitAtColon(\"abc:def\")!=3||SplitAtColon(string([]byte{92,58,120,58}))!=3||SplitAtColon(\"\")!=-1 {t.Fatal(\"colon\")} }\nfunc TestIndependent(t *testing.T) { if SplitAtColon(string([]byte{92,92,58}))!=2||SplitAtColon(string([]byte{92,92,92,58}))!=-1||SplitAtColon(\"\u00e9:x\")!=2||SplitAtColon(string([]byte{92,120,58}))!=2 { t.Fatal(\"parity, reset or byte position\") } }\n"
+    },
+    {
+      "id": "stable-intersection",
+      "fn": "StableIntersection",
+      "task": "Produce unique IDs present in both slices, in order of first appearance in left. Include negative and zero IDs. The result must not alias either input, and must be non-nil even when empty. Do not mutate either input. Keep the exact signature, add no imports, and replace only the selected function.",
+      "starter": "package bench\n\nfunc StableIntersection(left,right []int) []int {\n return left\n}\n",
+      "reference": "package bench\n\nfunc StableIntersection(left,right []int) []int {\n set:=make(map[int]bool); for _,v:=range right { set[v]=true }; out:=make([]int,0); for _,v:=range left {if set[v] {out=append(out,v); delete(set,v)} }; return out\n}\n",
+      "tests": "package bench\nimport (\"testing\"; \"math\"; \"slices\")\nvar _ = math.MaxInt64\nvar _ = slices.Equal[[]int,int]\nfunc TestBehavior(t *testing.T) { if !slices.Equal(StableIntersection([]int{3,1,3,2},[]int{1,3,1}),[]int{3,1}) || StableIntersection(nil,nil)==nil {t.Fatal(\"stable unique\")} }\nfunc TestIndependent(t *testing.T) { a,b:=[]int{0,-1,-1,5},[]int{-1,0}; c:=StableIntersection(a,b); if !slices.Equal(c,[]int{0,-1}) {t.Fatal(c)}; c[0]=22; if !slices.Equal(a,[]int{0,-1,-1,5})||!slices.Equal(b,[]int{-1,0})||StableIntersection([]int{4},nil)==nil {t.Fatal(\"alias or empty\")} }\n"
+    }
+  ]
+}
