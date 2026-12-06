@@ -35,7 +35,18 @@ def main(argv: list[str] | None = None) -> int:
     registered.add_argument("--execute", metavar="PLAN_SHA256",
                             help="explicitly execute the plan with this preflight digest, which the operator has "
                                  "already reviewed and approved; not a substitute for that approval")
+    trends = modes.add_parser(
+        "failure-trends", help="summarize failures recurring across distinct terminal runs (read-only)")
+    trends.add_argument("--control", type=Path, required=True, help="MCP control directory containing runs/")
     args = parser.parse_args(argv)
+    if args.action == "failure-trends":
+        from .failure_trends import TrendError, summarize
+        try:
+            result = summarize(args.control)
+        except TrendError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
     if args.action == "run-registered":
         from .registered import PlanError, execute, preflight
         try:

@@ -1,14 +1,17 @@
 from copy import deepcopy
 import json
+import os
 import re
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 
 from harness.evaluation.corpus import audit, candidate_files, export_case, fingerprint
 from harness.evaluation.cases import CASES
+from harness.evaluation.failure_trends import MAX_RUN_ENTRIES, MAX_STATE_BYTES, TrendError, summarize
 from harness.evaluation.paired import compare_reports
 
 
@@ -197,3 +200,176 @@ class EvaluationCorpusTests(unittest.TestCase):
                 malformed[1]["usage"] = usage
                 with self.assertRaisesRegex(ValueError, "usage"):
                     compare_reports(report(trials), report(malformed), "A", "B")
+
+
+def _run_id(n):
+    return str(uuid.UUID(int=n))
+
+
+def _failure(phase, code, check=None):
+    failure = {"phase": phase, "code": code, "rollback_recorded": True, "next_action": "retry"}
+    if check is not None:
+        failure["check"] = check
+    return failure
+
+
+def _attempt(n, failure=None, executor="pass", checks=(("gate", "held-out", "pass"),), **extra):
+    attempt = {"attempt": n, "executor": {"name": "fixture", "result": executor},
+               "checks": [{"role": role, "name": name, "result": result} for role, name, result in checks],
+               **extra}
+    if failure is not None:
+        attempt["failure"] = failure
+    return attempt
+
+
+def _state(decision, attempts, status=None, **extra):
+    return {"status": decision if status is None else status, "task": "SECRET-TASK", "prompt": "SECRET-PROMPT", **extra,
+            "verification_receipt": {"version": 1, "decision": decision, "attempts": attempts}}
+
+
+def _write(control, run_id, state):
+    path = control / "runs" / run_id / "run" / "state.json"
+    path.parent.mkdir(parents=True)
+    if isinstance(state, dict):
+        state = {**state, "run_id": run_id}
+    path.write_bytes(state if isinstance(state, bytes) else json.dumps(state).encode())
+    return path
+
+
+class FailureTrendsTests(unittest.TestCase):
+    def test_counts_each_signature_once_per_distinct_run(self):
+        gate = _failure("gate", "exit_1", "held-out")
+        review_auth = _failure("review", "provider_auth", "fixture-review")
+        with tempfile.TemporaryDirectory() as tmp:
+            control = Path(tmp)
+            _write(control, _run_id(1), _state("exhausted", [_attempt(n, gate) for n in (1, 2, 3)]))
+            self.assertEqual(summarize(control)["recurring"], [])
+            _write(control, _run_id(2), _state("accepted", [
+                _attempt(1, gate, rollback_reason="SECRET-ROLLBACK"), _attempt(2)]))
+            for n in (3, 4):
+                _write(control, _run_id(n), _state("failed", [
+                    _attempt(1, _failure("executor", "provider_auth_required"), executor="exit_1")]))
+            for n in (5, 6):
+                _write(control, _run_id(n), _state("exhausted", [_attempt(1, review_auth)]))
+            _write(control, _run_id(7), _state("exhausted", [_attempt(1, _failure("candidate", "scope_violation"))]))
+            _write(control, _run_id(8), _state("exhausted", [
+                _attempt(1, _failure("candidate", "scope_violation")),
+                _attempt(2, _failure("candidate", "proposal_missing"))]))
+            _write(control, _run_id(9), _state("failed", [_attempt(1, _failure("executor", "invalid_response_json"))]))
+            _write(control, _run_id(10), _state("failed", [
+                _attempt(1, _failure("executor", "invalid_response_shape"))]))
+            _write(control, _run_id(11), _state("accepted", [_attempt(1)]))
+            result = summarize(control)
+        self.assertEqual(result["runs_considered"], 11)
+        self.assertEqual(set(result["skipped"].values()), {0})
+        self.assertEqual(result["recurring"], [
+            {"bucket": "candidate", "stage": "candidate", "check": None, "reason": "scope_violation", "runs": 2},
+            {"bucket": "gate", "stage": "gate", "check": "held-out", "reason": "unknown", "runs": 2},
+            {"bucket": "provider_auth", "stage": "executor", "check": None, "reason": "provider_auth_required",
+             "runs": 2},
+            {"bucket": "provider_auth", "stage": "review", "check": "fixture-review",
+             "reason": "provider_auth", "runs": 2}])
+
+    def test_legacy_receipts_use_known_results_without_inventing_reasons(self):
+        held_out = (("gate", "visible", "pass"), ("gate", "held-out", "exit_1"))
+        review = (("gate", "visible", "pass"), ("review", "fixture-review", "exit_1"))
+        not_run = (("gate", "visible", "not_run"),)
+
+        def legacy(executor="pass", checks=not_run, native=None, check_native=None):
+            attempt = _attempt(1, executor=executor, checks=checks)
+            if native is not None:
+                attempt["executor"]["native_diagnostic"] = {"code": native, "message": "SECRET-NATIVE"}
+            if check_native is not None:
+                attempt["checks"][-1]["native_diagnostic"] = {"code": check_native, "message": "SECRET-NATIVE"}
+            return _state("exhausted", [attempt])
+
+        states = [legacy(checks=held_out, check_native="provider_auth"), legacy(checks=held_out),
+                  legacy("exit_1", native="provider_quota"), legacy("exit_1", native="provider_quota"),
+                  legacy("exit_1", native="sk-SECRET"), legacy("exit_2"),
+                  legacy(checks=review, check_native="rpc_eof"), legacy(checks=review, check_native="rpc_eof"),
+                  legacy("mystery", checks=(("gate", "visible", "mystery"),)),
+                  _state("exhausted", [_attempt(1, _failure("gate", "source_changed", "held-out"))])]
+        del states[0]["verification_receipt"]["version"]
+        with tempfile.TemporaryDirectory() as tmp:
+            control = Path(tmp)
+            for n, state in enumerate(states, 1):
+                _write(control, _run_id(n), state)
+            result = summarize(control)
+        self.assertEqual(result["runs_considered"], 10)
+        self.assertEqual(result["recurring"], [
+            {"bucket": "executor", "stage": "executor", "check": None, "reason": "unknown", "runs": 2},
+            {"bucket": "gate", "stage": "gate", "check": "held-out", "reason": "unknown", "runs": 2},
+            {"bucket": "infrastructure", "stage": "review", "check": "fixture-review", "reason": "rpc_eof",
+             "runs": 2},
+            {"bucket": "provider", "stage": "executor", "check": None, "reason": "provider_quota", "runs": 2}])
+
+    def test_skips_unsafe_active_and_malformed_snapshots_and_redacts_cli_output(self):
+        attempt = _attempt(1, _failure("gate", "sk-SECRET-CODE", "EVIL check; rm -rf"),
+                           rollback_reason="SECRET-ROLLBACK", check_feedback="SECRET-FEEDBACK")
+        attempt["executor"]["native_diagnostic"] = "SECRET-DIAG"
+        state = _state("exhausted", [attempt], log="SECRET-LOG")
+
+        def snapshot(root):
+            return sorted((os.path.relpath(os.path.join(parent, name), root),
+                           os.lstat(os.path.join(parent, name)).st_mtime_ns)
+                          for parent, dirs, files in os.walk(root) for name in dirs + files)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            control = Path(tmp) / "control"
+            runs = control / "runs"
+            first = _write(control, _run_id(1), state)
+            second = _write(control, _run_id(2), state)
+            _write(control, _run_id(3), first.read_bytes())
+            _write(control, _run_id(0xAB).upper(), state)
+            _write(control, _run_id(0xCD).replace("-", ""), state)
+            for name in ("notes", "bad\nname", "\u0660" * 8 + "-0000-0000-0000-000000000001"):
+                (runs / name).mkdir()
+            (runs / _run_id(4)).symlink_to(runs / _run_id(1), target_is_directory=True)
+            (runs / _run_id(5) / "run").mkdir(parents=True)
+            (runs / _run_id(5) / "run" / "state.json").symlink_to(second)
+            _write(control, _run_id(6), b"{")
+            _write(control, _run_id(7), b" " * (MAX_STATE_BYTES + 1))
+            (runs / _run_id(8)).mkdir()
+            _write(control, _run_id(9), _state("exhausted", [attempt], status="running"))
+            (runs / _run_id(10) / "run" / "state.json").mkdir(parents=True)
+            _write(control, _run_id(11), [])
+            _write(control, _run_id(12), {"status": "failed", "verification_receipt": {
+                "version": 1, "decision": "failed", "attempts": "x"}})
+            _write(control, _run_id(13), _state("exhausted", [attempt], status="accepted"))
+            result = summarize(control)
+            before = snapshot(control)
+            outputs = [subprocess.run(
+                [sys.executable, "-m", "harness.evaluation", "failure-trends", "--control", str(control)],
+                cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True, check=True, timeout=30,
+            ).stdout for _ in range(2)]
+            self.assertEqual(snapshot(control), before)
+            missing = subprocess.run(
+                [sys.executable, "-m", "harness.evaluation", "failure-trends", "--control", str(Path(tmp) / "absent")],
+                cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True, timeout=30)
+        self.assertEqual(result, {
+            "version": 1, "runs_considered": 2,
+            "skipped": {"active": 1, "duplicate": 1, "invalid": 4, "missing": 1, "oversize": 1, "rejected": 8},
+            "recurring": [{"bucket": "gate", "stage": "gate", "check": "unrecognized", "reason": "unknown",
+                           "runs": 2}]})
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(json.loads(outputs[0]), result)
+        for leak in ("SECRET", "EVIL", "rm -rf", tmp, "state.json", *(_run_id(n) for n in range(1, 14))):
+            self.assertNotIn(leak, outputs[0])
+        self.assertEqual((missing.returncode, missing.stdout), (2, ""))
+        self.assertIn("control directory", missing.stderr)
+        self.assertNotIn(tmp, missing.stderr)
+
+    def test_scan_is_bounded_and_refuses_symlinked_control(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = Path(tmp) / "control" / "runs"
+            runs.mkdir(parents=True)
+            for n in range(MAX_RUN_ENTRIES):
+                (runs / f"x{n}").touch()
+            self.assertEqual(summarize(runs.parent)["skipped"]["rejected"], MAX_RUN_ENTRIES)
+            link = Path(tmp) / "link"
+            link.symlink_to(runs.parent, target_is_directory=True)
+            (runs / "extra").touch()
+            for control, message in ((runs.parent, f"more than {MAX_RUN_ENTRIES} entries"), (link, "not a real")):
+                with self.subTest(message=message), self.assertRaisesRegex(TrendError, message) as caught:
+                    summarize(control)
+                self.assertNotIn(tmp, str(caught.exception))
