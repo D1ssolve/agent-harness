@@ -54,6 +54,8 @@ class Policy:
     isolation: str = "none"
     runtimes: tuple[str, ...] = ()
     native_proposal_only: bool = False
+    # Opt-in total-token admission per metered role, e.g. {"executor": 200000, "review": 50000}.
+    max_tokens_by_role: dict = dataclasses.field(default_factory=dict)
 
 
 def _literal_path(path):
@@ -74,6 +76,10 @@ def _validate(p: Policy):
         type(p.max_cost_usd) not in (int, float) or not math.isfinite(p.max_cost_usd) or p.max_cost_usd < 0
     ):
         raise ValueError("invalid cost budget")
+    limits = p.max_tokens_by_role
+    if (not isinstance(limits, dict) or not set(limits) <= set(_TOKEN_ROLES)
+            or any(type(v) is not int or not 0 <= v < 2**63 for v in limits.values())):
+        raise ValueError("invalid token budget")
     isolation.check_mode(p.isolation, p.runtimes)
     if type(p.native_proposal_only) is not bool or (p.native_proposal_only and p.isolation != "bwrap"):
         raise ValueError("native proposal mode requires bwrap isolation")
@@ -115,6 +121,22 @@ def _admit(state, limit):
         raise CostStop("cost_unknown")
     if (m["observed_cost"] or 0) >= limit:
         raise CostStop("cost_budget")
+
+
+_TOKEN_ROLES = ("executor", "review")
+
+
+def _admit_tokens(state, limits, role):
+    """Gate the next dispatch of role on its own persisted, explicitly reported tokens.total."""
+    if role not in limits:
+        return
+    report = _metering_by_role(state["events"])[role]
+    # A missing, partial or interrupted report of this role leaves its spend unknown.
+    if report["token_reports"]["total"] != report["dispatches"]:
+        raise CostStop("token_unknown/" + role)
+    spent = report["usage"]["total"] if report["dispatches"] else 0
+    if spent >= limits[role]:
+        raise CostStop("token_budget/" + role)
 
 
 def _git(folder, cwd, *args, cleanup=False):
@@ -652,6 +674,8 @@ def _receipt(state, policy):
         result["isolation"] = policy.isolation
     if policy.native_proposal_only:
         result["native_proposal_only"] = True
+    if policy.max_tokens_by_role:
+        result["max_tokens_by_role"] = dict(policy.max_tokens_by_role)
     if state.get("task_contract") is not None:
         result["task_contract"] = {
             **state["task_contract"], "allowed_paths": list(policy.allowed_paths),
@@ -662,6 +686,8 @@ def _receipt(state, policy):
             "budget": {"max_attempts": policy.max_attempts, "step_seconds": policy.step_seconds,
                        "total_seconds": policy.total_seconds, "max_cost_usd": policy.max_cost_usd},
         }
+        if policy.max_tokens_by_role:
+            result["task_contract"]["budget"]["max_tokens_by_role"] = dict(policy.max_tokens_by_role)
     return result
 
 
@@ -685,6 +711,8 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
         settings.pop("conditional_gates")  # Preserve original provisioned policy fingerprints.
     if not p.native_proposal_only:
         settings.pop("native_proposal_only")
+    if not p.max_tokens_by_role:
+        settings.pop("max_tokens_by_role")  # Unlimited profiles keep their original fingerprints.
     fingerprint = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
     state_file = folder / "state.json"
     clone = folder / "clone"
@@ -751,6 +779,7 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
         if time.time() >= state["deadline"]:
             return _finish(folder, state, "exhausted", "time_budget", policy=p)
         _admit(state, p.max_cost_usd)
+        _admit_tokens(state, p.max_tokens_by_role, "executor")
         index = min(state["attempt"], len(p.routes)-1)
         state["attempt"] += 1
         if index and index == state["attempt"] - 1:
@@ -789,6 +818,7 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
                     continue
                 if role == "review":
                     _admit(state, p.max_cost_usd)
+                    _admit_tokens(state, p.max_tokens_by_role, "review")
                 inspect = native = extra = None
                 if role == "review" and proposal and proposal["reviewer_outside"]:
                     # The controller's no-tool reviewer gets bounded controller evidence, never a checkout.

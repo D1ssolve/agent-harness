@@ -283,6 +283,26 @@ class MCPTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "invalid_task_contract"):
                 server.parse_task(invalid)
 
+    def test_token_limits_come_only_from_the_registered_profile(self):
+        self.assertEqual(server.policy(self.spec).max_tokens_by_role, {})
+        limits = {"executor": 1000, "review": 0}
+        self.assertEqual(server.policy(dict(self.spec, max_tokens_by_role=limits)).max_tokens_by_role, limits)
+        for invalid in ({"executor": 1.5}, {"review": False}, {"hermes": 1}, {"executor": -1}, [], None):
+            (self.control / "jobs/bad.json").write_text(json.dumps(dict(self.spec, max_tokens_by_role=invalid)))
+            with self.subTest(limits=invalid), self.assertRaisesRegex(ValueError, "invalid token budget"):
+                server.call(self.control, "job_start", {"job": "bad"})
+        self.assertFalse((self.control / "runs").exists())
+        with self.assertRaisesRegex(ValueError, "invalid_task_contract"):
+            server.parse_task({"goal": "Edit", "criteria": ["One"], "max_tokens_by_role": {"review": 10**9}})
+
+        (self.control / "jobs/test.json").write_text(json.dumps(dict(self.spec, max_tokens_by_role={"review": 0})))
+        state = self.wait(server.call(self.control, "job_start", {"job": "test"})["run_id"])
+        self.assertEqual((state["status"], state["reason"]), ("exhausted", "token_budget/review"))
+        receipt = state["verification_receipt"]
+        self.assertEqual(receipt["max_tokens_by_role"], {"review": 0})
+        self.assertIsNone(receipt["accepted_sha"])
+        self.assertEqual([c["result"] for c in receipt["attempts"][0]["checks"]], ["pass", "not_run"])
+
     def test_operator_profiles_require_their_own_gates_for_the_same_proposal(self):
         from test_omo_chat import FAKE
 

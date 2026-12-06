@@ -49,7 +49,8 @@ def policy(data):
         conditional_gates=tuple(loop.ConditionalGate(command(rule, loop.Gate), tuple(rule["paths"]))
                                 for rule in conditional),
         isolation=isolation, runtimes=tuple(runtimes),
-        native_proposal_only=data.get("native_proposal_only", False))
+        native_proposal_only=data.get("native_proposal_only", False),
+        max_tokens_by_role=data.get("max_tokens_by_role", {}))
 
 
 def read_job(control, name, selected=None):

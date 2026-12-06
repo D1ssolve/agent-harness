@@ -16,13 +16,19 @@ from pathlib import Path
 from unittest import mock
 
 from harness.controller import isolation
-from harness.controller.loop import (ConditionalGate, Gate, Policy, Route, _metering_by_role, cancel,
-                                    native_diagnostic, run, status)
+from harness.controller.loop import (ConditionalGate, CostStop, Gate, Policy, Route, _admit_tokens,
+                                    _metering_by_role, cancel, native_diagnostic, run, status)
 from test_omo_chat import FAKE
 
 
 def python(source):
     return (sys.executable, "-I", "-c", source)
+
+
+def reporting(source, usage):
+    """A step that writes usage to its metrics file, then runs source."""
+    return python("import os; from pathlib import Path;"
+                  f"Path(os.environ['HARNESS_METRICS_FILE']).write_text({json.dumps(usage)!r});" + source)
 
 
 WRITE = python("from pathlib import Path; Path('value').write_text('42')")
@@ -398,6 +404,113 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(s["metering"]["dispatches"], 1)
         self.assertIsNone(s["cost"])
 
+    def test_token_admission_uses_persisted_role_reports(self):
+        def admit(role, limits, *events):
+            try:
+                _admit_tokens({"events": list(events)}, limits, role)
+            except CostStop as stop:
+                return str(stop)
+            return "admitted"
+
+        def done(role, tokens):
+            return {"stage": role}, {"stage": role + "_result", "metrics": {"tokens": tokens}}
+
+        self.assertEqual(admit("executor", {}, {"stage": "executor"}), "admitted")
+        self.assertEqual(admit("executor", {"executor": 1}), "admitted")
+        self.assertEqual(admit("executor", {"executor": 0}), "token_budget/executor")
+        self.assertEqual(admit("executor", {"executor": 1}, *done("executor", {"total": 0})), "admitted")
+        self.assertEqual(admit("executor", {"executor": 9}, *done("executor", {"total": 4}),
+                               *done("executor", {"total": 5})), "token_budget/executor")
+        self.assertEqual(admit("executor", {"executor": 9}, *done("executor", {"input": 1, "output": 1})),
+                         "token_unknown/executor")
+        # Interrupted: a start without a persisted result.
+        self.assertEqual(admit("executor", {"executor": 9}, *done("executor", {"total": 1}), {"stage": "executor"}),
+                         "token_unknown/executor")
+        # Another role's unknown or exhausted spend never affects this role.
+        self.assertEqual(admit("review", {"executor": 1, "review": 5}, {"stage": "executor"},
+                               *done("executor", {"total": 50}), *done("review", {"total": 4})), "admitted")
+        self.assertEqual(admit("executor", {"executor": 5, "review": 0}, *done("executor", {"total": 1}),
+                               {"stage": "review"}), "admitted")
+
+    def test_missing_executor_report_allows_review_but_blocks_next_executor(self):
+        reject = Gate("review", reporting("exit(9)", {"tokens": {"total": 5}}))
+        limits = {"executor": 100, "review": 100}
+        s = self.run_job(reviewer=reject, max_tokens_by_role=limits)
+        self.assertEqual((s["status"], s["reason"], s["attempt"]), ("exhausted", "token_unknown/executor", 1))
+        receipt = s["verification_receipt"]
+        by_role = receipt["metering_by_role"]
+        self.assertEqual((by_role["executor"]["dispatches"], by_role["review"]["dispatches"]), (1, 1))
+        self.assertEqual(by_role["review"]["usage"], {"total": 5})
+        self.assertEqual([c["result"] for c in receipt["attempts"][0]["checks"]], ["pass", "exit_9"])
+        self.assertEqual(receipt["max_tokens_by_role"], limits)
+        self.assertFalse((self.folder / "attempt-1").exists())
+
+    def test_token_limit_blocks_next_same_role_dispatch_at_limit(self):
+        reject = Gate("review", python("exit(9)"))
+        for total, limit, reason, dispatches in ((5, 5, "token_budget/executor", 1),
+                                                 (5, 6, "attempt_budget/review/review/exit_9", 2),
+                                                 (0, 1, "attempt_budget/review/review/exit_9", 2)):
+            with self.subTest(total=total, limit=limit):
+                self.folder = self.root / f"limit-{total}-{limit}"
+                worker = Route("writer", reporting("Path('value').write_text('42')",
+                                                   {"tokens": {"input": 9, "total": total}}))
+                s = self.run_job(routes=(worker,), reviewer=reject, max_tokens_by_role={"executor": limit})
+                self.assertEqual((s["status"], s["reason"]), ("exhausted", reason))
+                self.assertEqual(s["verification_receipt"]["metering_by_role"]["executor"]["dispatches"], dispatches)
+
+    def test_token_limit_requires_explicit_total(self):
+        worker = Route("writer", reporting("Path('value').write_text('42')", {"tokens": {"input": 3, "output": 2}}))
+        s = self.run_job(routes=(worker,), reviewer=Gate("review", python("exit(9)")),
+                         max_tokens_by_role={"executor": 100})
+        self.assertEqual((s["status"], s["reason"]), ("exhausted", "token_unknown/executor"))
+        executor = s["verification_receipt"]["metering_by_role"]["executor"]
+        self.assertEqual((executor["dispatches"], executor["usage"]), (1, {"input": 3, "output": 2}))
+
+    def test_zero_review_limit_prevents_reviewer_launch_and_acceptance(self):
+        marker = self.root / "reviewed"
+        reviewer = Gate("review", python(f"from pathlib import Path; Path({str(marker)!r}).touch()"))
+        s = self.run_job(reviewer=reviewer, max_tokens_by_role={"review": 0})
+        self.assertEqual((s["status"], s["reason"], s["commit"], s["worktree"]),
+                         ("exhausted", "token_budget/review", None, None))
+        self.assertFalse(marker.exists())
+        receipt = s["verification_receipt"]
+        self.assertIsNone(receipt["accepted_sha"])
+        self.assertIsNotNone(receipt["attempts"][0]["candidate_sha"])
+        self.assertEqual([c["result"] for c in receipt["attempts"][0]["checks"]], ["pass", "not_run"])
+        self.assertEqual(receipt["metering_by_role"]["review"]["dispatches"], 0)
+        self.assertEqual(receipt["max_tokens_by_role"], {"review": 0})
+        self.assertFalse(any((self.folder / name).exists() for name in ("attempt-1", "check-1-1", "accepted-1")))
+
+    def test_rejects_invalid_token_limits(self):
+        for limits in ({"executor": True}, {"executor": 1.0}, {"planner": 1}, {"executor": -1},
+                       {"review": 2**63}, {1: 1}, ["executor"], None):
+            with self.subTest(limits=repr(limits)):
+                with self.assertRaisesRegex(ValueError, "invalid token budget"):
+                    self.run_job(max_tokens_by_role=limits)
+                self.assertFalse(self.folder.exists())
+
+    def test_token_limits_bind_fingerprint_and_keep_legacy_runs(self):
+        legacy = self.run_job()
+        self.assertNotIn("max_tokens_by_role", legacy["verification_receipt"])
+        self.assertEqual(self.run_job(max_tokens_by_role={}), legacy)
+        with self.assertRaisesRegex(ValueError, "original"):
+            self.run_job(max_tokens_by_role={"executor": 10})
+
+        self.folder = self.root / "limited"
+        limits = {"review": 10**6, "executor": 10**6}
+        s = self.run_job(max_tokens_by_role=limits)
+        # Only the next dispatch is gated: the unreported executor result does not invalidate acceptance.
+        self.assertEqual(s["status"], "accepted")
+        settings = asdict(replace(self.policy, max_tokens_by_role=limits))
+        for key in ("max_cost_usd", "conditional_gates", "isolation", "runtimes", "native_proposal_only"):
+            settings.pop(key)
+        self.assertEqual(s["policy"], hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest())
+        self.assertNotEqual(s["policy"], legacy["policy"])
+        self.assertEqual(s["verification_receipt"]["max_tokens_by_role"], limits)
+        for changed in ({}, {"executor": 10**6}, {"executor": 10**6, "review": 10**6 - 1}):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "original"):
+                self.run_job(max_tokens_by_role=changed)
+        self.assertEqual(self.run_job(max_tokens_by_role=dict(reversed(limits.items()))), s)
 
     def test_rejects_config_drift(self):
         self.run_job()
@@ -407,9 +520,11 @@ class LoopTests(unittest.TestCase):
     def test_legacy_profile_fingerprint_and_receipt_are_unchanged(self):
         s = self.run_job()
         settings = asdict(self.policy)
-        for key in ("max_cost_usd", "conditional_gates", "isolation", "runtimes", "native_proposal_only"):
+        for key in ("max_cost_usd", "conditional_gates", "isolation", "runtimes", "native_proposal_only",
+                    "max_tokens_by_role"):
             settings.pop(key)
         self.assertEqual(s["policy"], hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest())
+        self.assertNotIn("max_tokens_by_role", s["verification_receipt"])
         self.assertNotIn("isolation", s["verification_receipt"])
         self.assertNotIn("native_proposal_only", s["verification_receipt"])
 
