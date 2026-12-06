@@ -16,6 +16,7 @@ MAX_RUN_ENTRIES = 2048
 MAX_STATE_BYTES = 1 << 20
 MAX_ATTEMPTS = 256
 MAX_CHECKS = 256
+POLICY_SHA256 = re.compile(r"[0-9a-f]{64}")
 DECISIONS = frozenset({"accepted", "exhausted", "failed", "cancelled"})
 PHASES = frozenset({"executor", "gate", "review", "candidate", "controller"})
 CHECK_ROLES = frozenset({"gate", "review"})
@@ -153,9 +154,13 @@ def _run_names(runs_fd: int) -> list[str]:
     return sorted(names)
 
 
-def summarize(control: Path) -> dict:
+def summarize(control: Path, *, policy_sha256: str | None = None) -> dict:
+    if policy_sha256 is not None and not (isinstance(policy_sha256, str) and POLICY_SHA256.fullmatch(policy_sha256)):
+        raise TrendError("invalid policy digest")
     runs_fd = _open_runs(Path(control))
     skipped = dict.fromkeys(SKIP_REASONS, 0)
+    if policy_sha256 is not None:
+        skipped["out_of_scope"] = 0
     counts, seen, considered = Counter(), set(), 0
     try:
         for name in _run_names(runs_fd):
@@ -172,7 +177,12 @@ def summarize(control: Path) -> dict:
                 continue
             seen.add(digest)
             try:
-                signatures = _run_signatures(json.loads(data))
+                state = json.loads(data)
+                signatures = _run_signatures(state)
+                if (signatures is not None and policy_sha256 is not None
+                        and state["verification_receipt"].get("policy_sha256") != policy_sha256):
+                    skipped["out_of_scope"] += 1
+                    continue
             except (ValueError, RecursionError):
                 skipped["invalid"] += 1
                 continue

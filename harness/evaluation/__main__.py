@@ -38,6 +38,14 @@ def main(argv: list[str] | None = None) -> int:
     trends = modes.add_parser(
         "failure-trends", help="summarize failures recurring across distinct terminal runs (read-only)")
     trends.add_argument("--control", type=Path, required=True, help="MCP control directory containing runs/")
+    suggestion = modes.add_parser("skill-suggest", help="draft a skill update from repeated verified failures")
+    suggestion.add_argument("--control", type=Path, required=True)
+    suggestion.add_argument("--store", type=Path, required=True, help="operator-selected skill archive")
+    suggestion.add_argument("--skill", required=True)
+    suggestion.add_argument("--base", required=True, help="archived skill SHA-256")
+    suggestion.add_argument("--policy", required=True, help="approved controller policy SHA-256")
+    suggestion.add_argument("--min-runs", type=int, default=2)
+    suggestion.add_argument("--stage", action="store_true", help="archive the deterministic candidate, never activate it")
     usage = modes.add_parser("usage-report", help="show controller and Hermes usage side by side (read-only)")
     usage.add_argument("--receipt", type=Path, help="version 1 verification receipt or controller state JSON")
     usage.add_argument("--hermes-ledger", type=Path, help="optional local Hermes usage.sqlite3 path")
@@ -65,6 +73,19 @@ def main(argv: list[str] | None = None) -> int:
         result = build_report(receipt=args.receipt, hermes_ledger=args.hermes_ledger, run_id=args.run_id)
         print(json.dumps(result, indent=2, sort_keys=True))
         return int(any(result[s]["status"] == "unavailable" for s in ("controller", "hermes")))
+    if args.action == "skill-suggest":
+        from ..skill_versions import StoreError
+        from .failure_trends import TrendError
+        from .skill_suggestions import SuggestionError, propose_from_history
+        try:
+            result = propose_from_history(args.control, args.store, args.skill, args.base, args.policy,
+                                          stage=args.stage, min_runs=args.min_runs)
+        except (StoreError, TrendError, SuggestionError) as exc:
+            parser.error(str(exc))
+        except OSError:
+            parser.error("could not access the local control directory or archive")
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
     if args.action == "failure-trends":
         from .failure_trends import TrendError, summarize
         try:
