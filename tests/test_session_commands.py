@@ -1,6 +1,10 @@
 import importlib.util
+import os
 from pathlib import Path
+import re
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +15,31 @@ path = Path(__file__).resolve().parents[1] / "integrations/hermes/plugins/omo-se
 spec = importlib.util.spec_from_file_location("harness_session_commands", path)
 commands = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(commands)
+
+
+class Ctx:
+    def __init__(self):
+        self.hooks, self.commands = {}, {}
+
+    def register_hook(self, name, callback):
+        self.hooks[name] = callback
+
+    def register_command(self, name, handler, *args, **kwargs):
+        self.commands[name] = handler
+
+
+def registered(enabled):
+    ctx = Ctx()
+    with patch.dict(os.environ, {"HARNESS_HERMES_USAGE": "1" if enabled else "0"}):
+        commands.register(ctx)
+    return ctx
+
+
+def section(text, role):
+    lines = text.splitlines()
+    start = next(i for i, l in enumerate(lines) if l.startswith(commands.ROLES[role] + ":"))
+    numbers = lambda l: [int(n) for n in re.findall(r"\d+", l)]
+    return numbers(lines[start]), {l.split(":")[0].strip(): numbers(l) for l in lines[start+1:start+4]}
 
 
 class SessionCommandTests(unittest.TestCase):
@@ -68,3 +97,74 @@ class SessionCommandTests(unittest.TestCase):
             self.assertEqual(selected.read_text(),"")
             with self.assertRaises(ValueError):
                 cmd("resume ../outside")
+
+    def test_usage_disabled_registers_no_hooks_and_touches_no_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(sys.modules, hermes_constants=SimpleNamespace(get_hermes_home=lambda: tmp)):
+            ctx = registered(enabled=False)
+            self.assertEqual(ctx.hooks, {})
+            self.assertIn("HARNESS_HERMES_USAGE=1", ctx.commands["omo_usage"]("", session_id="s", platform="cli"))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_usage_hooks_dedupe_attempts_and_keep_roles_separate(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(sys.modules, hermes_constants=SimpleNamespace(get_hermes_home=lambda: tmp)):
+            home = Path(tmp)
+            home.chmod(0o755)
+            ctx = registered(enabled=True)
+            hook, usage = ctx.hooks, ctx.commands["omo_usage"]
+            ledger = home/"omo-sessions"/"usage.sqlite3"
+            usage("", session_id="s", platform="cli")
+            self.assertFalse(ledger.exists())
+            raw = dict(provider="secret-provider", model="secret-model", messages=[{"content":"secret prompt"}],
+                       response="secret reply", api_key="sk-secret", error="secret error")
+            # Direct request: post before pre, repeated pre, repeated post without usage keeps measured values.
+            hook["post_api_request"](api_request_id="req-direct-1", usage=dict(prompt_tokens=100, output_tokens=20,
+                                     total_tokens=120, cache_read_tokens=80, reasoning_tokens=5), **raw)
+            hook["pre_api_request"](api_request_id="req-direct-1", **raw)
+            hook["pre_api_request"](api_request_id="req-direct-1", **raw)
+            hook["post_api_request"](api_request_id="req-direct-1", usage=None)
+            hook["pre_api_request"](api_request_id="req-direct-2")  # stream or failure without post
+            hook["post_api_request"](api_request_id="", usage=dict(prompt_tokens=7))
+            hook["post_api_request"](api_request_id=42, usage=dict(prompt_tokens=7))
+            # Auxiliary retries in a turn are distinct attempts; zero is measured, invalid values are unknown.
+            for retry, counts in ((0, dict(prompt_tokens=0, output_tokens=0, total_tokens=0)),
+                                  (1, dict(prompt_tokens=True, output_tokens=4, total_tokens="9"))):
+                for _ in range(2):
+                    hook["pre_auxiliary_call"](api_request_id="aux-1", retry_count=retry, turn_id="turn-1", **raw)
+                    hook["post_auxiliary_call"](api_request_id="aux-1", retry_count=retry, turn_id="turn-1",
+                                                usage=counts, **raw)
+            # Turnless auxiliary post-only, reusing a direct ID, stays separate; oversize/negative are unknown.
+            hook["post_auxiliary_call"](api_request_id="req-direct-1", retry_count=0, turn_id=None,
+                                        usage=dict(prompt_tokens=10**13, output_tokens=3, total_tokens=13))
+            hook["post_auxiliary_call"](api_request_id="aux-2", retry_count=0, turn_id="", usage=dict(prompt_tokens=-1))
+            hook["post_auxiliary_call"](api_request_id="aux-3", retry_count=False, usage=dict(prompt_tokens=1))
+            hook["post_auxiliary_call"](api_request_id="aux-4", usage=dict(prompt_tokens=1))
+
+            text = usage("", session_id="s", platform="cli")
+            head, fields = section(text, "direct")
+            self.assertEqual(head, [2, 2, 1, 0])
+            self.assertEqual(fields, dict(prompt_tokens=[100, 1, 2], output_tokens=[20, 1, 2], total_tokens=[120, 1, 2]))
+            head, fields = section(text, "aux_turn")
+            self.assertEqual(head, [2, 2, 2, 0])
+            self.assertEqual(fields, dict(prompt_tokens=[0, 1, 2], output_tokens=[4, 2, 2], total_tokens=[0, 1, 2]))
+            head, fields = section(text, "aux_background")
+            self.assertEqual(head, [2, 0, 2, 2])
+            self.assertEqual(fields, dict(prompt_tokens=[0, 2], output_tokens=[3, 1, 2], total_tokens=[13, 1, 2]))
+
+            self.assertEqual(home.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(ledger.stat().st_mode & 0o777, 0o600)
+            stored = b"".join(p.read_bytes() for p in ledger.parent.iterdir() if p.is_file())
+            for secret in (b"secret", b"sk-", b"req-direct", b"aux-1", b"turn-1", b"cache", b"reasoning"):
+                self.assertNotIn(secret, stored)
+                self.assertNotIn(secret.decode(), text)
+            self.assertIn("доступен", usage("", session_id="s", platform="telegram"))
+
+    def test_usage_hooks_fail_open_without_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            blocker = Path(tmp)/"home-is-a-file"
+            blocker.write_text("")
+            with patch.dict(sys.modules, hermes_constants=SimpleNamespace(get_hermes_home=lambda: blocker)):
+                ctx = registered(enabled=True)
+                self.assertIsNone(ctx.hooks["post_api_request"](api_request_id="r", usage=dict(prompt_tokens=1)))
+                self.assertNotIn(str(blocker), ctx.commands["omo_usage"]("", session_id="s", platform="cli"))
