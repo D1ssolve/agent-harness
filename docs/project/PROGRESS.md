@@ -452,3 +452,22 @@ python -m harness.skill_versions export --skill demo --version SHA256 --out ./pr
 [общий пользовательский каталог](https://developers.openai.com/api/reference/cli);
 для Hermes при необходимости добавляют путь в [`skills.external_dirs`](https://hermes-agent.nousresearch.com/docs/user-guide/features/skills#external-skill-directories).
 Первая приёмка 5/5; полный план 14/21.
+
+## 6 декабря 2026. Кандидат навыка без активации
+
+Автор правки или внешний агент передаёт готовый черновик. Команда
+сохраняет его в архиве и записывает связь с проверенной исходной
+версией того же навыка. Текст, совпадающий с исходником, отвергается.
+Повторная регистрация той же пары не создаёт дубликат.
+
+```sh
+python -m harness.skill_versions propose --skill demo --base BASE_SHA256 --file ./draft.md
+python -m harness.skill_versions candidates --skill demo
+```
+
+Список проверяет оба снимка и запись о происхождении. Архив версий
+остаётся в `~/.agents/skills/archive/`; активный `SKILL.md` не
+переписывается и новый не устанавливается. Команды не генерируют
+улучшения самостоятельно и не запускают проверку их качества.
+Сравнение версий на контрольных задачах и политика активации — следующие
+этапы. Первая приёмка 5/5; полный план 15/21.
