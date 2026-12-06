@@ -11,6 +11,66 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness.omo.native import Native, NativeError
 
+CANDIDATE_LIMIT = 128000
+# Worst-case JSON escaping (\u00XX per byte) of a full-size candidate plus envelope slack.
+ANSWER_LIMIT = 6 * CANDIDATE_LIMIT + 4096
+BAD_JSON, BAD_SHAPE = 30, 31
+
+
+class InvalidAnswer(Exception):
+    """Rejected model answer. Carries only a stable exit code, never model text."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def _decode(answer, fenced):
+    """Decode exactly one strict JSON value, optionally wrapped in one whole ```json block."""
+    if len(answer) > ANSWER_LIMIT:
+        raise InvalidAnswer(BAD_JSON)
+    if fenced:
+        lines = answer.strip().split("\n")
+        if lines[0].rstrip() == "```json":
+            if len(lines) < 3 or lines[-1].rstrip() != "```":
+                raise InvalidAnswer(BAD_JSON)
+            answer = "\n".join(lines[1:-1])
+
+    def unique(pairs):
+        if len({key for key, _ in pairs}) != len(pairs):
+            raise InvalidAnswer(BAD_JSON)
+        return dict(pairs)
+
+    def constant(_):
+        raise InvalidAnswer(BAD_JSON)
+
+    try:
+        return json.loads(answer, object_pairs_hook=unique, parse_constant=constant)
+    except (ValueError, RecursionError):
+        raise InvalidAnswer(BAD_JSON) from None
+
+
+def parse_review(answer):
+    """Bare JSON {"approved": true|false} only; returns the boolean verdict."""
+    result = _decode(answer, fenced=False)
+    if type(result) is not dict or set(result) != {"approved"} or type(result["approved"]) is not bool:
+        raise InvalidAnswer(BAD_SHAPE)
+    return result["approved"]
+
+
+def parse_candidate(answer):
+    """Exactly {"content": str}; returns the UTF-8 bytes to write."""
+    result = _decode(answer, fenced=True)
+    if type(result) is not dict or set(result) != {"content"} or type(result["content"]) is not str:
+        raise InvalidAnswer(BAD_SHAPE)
+    try:
+        data = result["content"].encode("utf-8")
+    except UnicodeEncodeError:
+        raise InvalidAnswer(BAD_SHAPE) from None
+    if len(data) > CANDIDATE_LIMIT:
+        raise InvalidAnswer(BAD_SHAPE)
+    return data
+
 
 def route(config):
     model = config["model"]
@@ -69,28 +129,28 @@ def perform(config):
                     Path(metrics).write_text(json.dumps({"tokens": stats.get("tokens"), "cost": cost}))
                 except (NativeError, OSError):
                     pass
-    result = json.loads(answer)
-    if not isinstance(result, dict):
-        raise ValueError("invalid response object")
     if review:
-        return 0 if result == {"approved": True} and result["approved"] is True else 1
-    content = result["content"]
-    if not isinstance(content, str) or len(content.encode()) > 128000:
-        raise ValueError("invalid candidate")
-    file.write_text(content)
+        return 0 if parse_review(answer) else 1
+    file.write_bytes(parse_candidate(answer))
     return 0
 
 
-if __name__ == "__main__":
+def main(config_path):
+    # Stable process exit codes survive the controller's output redaction; nothing is printed.
     try:
-        sys.exit(perform(json.loads(Path(sys.argv[1]).read_text())))
+        return perform(json.loads(Path(config_path).read_text()))
     except NativeError as error:
-        # Stable process exit codes survive the controller's output redaction.
         codes = {"rpc_deadline": 20, "rpc_eof": 21, "turn_failed": 22,
                  "invalid_permission_preset": 23, "unexpected_project_trust": 23,
                  "model_mismatch": 24, "unsupported_rpc": 25, "empty_answer": 26}
-        sys.exit(codes.get(str(error), 27))
+        return codes.get(str(error), 27)
+    except InvalidAnswer as error:
+        return error.code
     except (KeyError, ValueError, TypeError):
-        sys.exit(28)
+        return 28
     except OSError:
-        sys.exit(29)
+        return 29
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))
