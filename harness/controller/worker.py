@@ -15,10 +15,13 @@ CANDIDATE_LIMIT = 128000
 # Worst-case JSON escaping (\u00XX per byte) of a full-size candidate plus envelope slack.
 ANSWER_LIMIT = 6 * CANDIDATE_LIMIT + 4096
 BAD_JSON, BAD_SHAPE = 30, 31
+# Exact replacement: old text absent or ambiguous; target drifted or moved during the model call.
+NO_MATCH, STALE_TARGET = 32, 33
+EXACT_REPLACE = "exact_replace"
 
 
 class InvalidAnswer(Exception):
-    """Rejected model answer. Carries only a stable exit code, never model text."""
+    """Rejected model answer or stale target. Carries only a stable exit code, never model text or paths."""
 
     def __init__(self, code):
         super().__init__(code)
@@ -72,6 +75,37 @@ def parse_candidate(answer):
     return data
 
 
+def parse_exact(answer, original):
+    """Exactly {"old": str, "new": str}; returns `original` bytes with the single occurrence of old replaced."""
+    result = _decode(answer, fenced=True)
+    if (type(result) is not dict or set(result) != {"old", "new"}
+            or type(result["old"]) is not str or type(result["new"]) is not str):
+        raise InvalidAnswer(BAD_SHAPE)
+    try:
+        old, new = result["old"].encode("utf-8"), result["new"].encode("utf-8")
+    except UnicodeEncodeError:
+        raise InvalidAnswer(BAD_SHAPE) from None
+    if not old or old == new:
+        raise InvalidAnswer(BAD_SHAPE)
+    # Literal byte match; the second search starts one byte later so overlapping repeats count as ambiguous.
+    start = original.find(old)
+    if start < 0 or original.find(old, start + 1) >= 0:
+        raise InvalidAnswer(NO_MATCH)
+    data = original[:start] + new + original[start + len(old):]
+    if len(data) > CANDIDATE_LIMIT:
+        raise InvalidAnswer(BAD_SHAPE)
+    return data
+
+
+def exact_mode(config):
+    """Trusted route opt-in; an absent edit_mode keeps the legacy whole-file contract."""
+    if "edit_mode" not in config:
+        return False
+    if config["edit_mode"] != EXACT_REPLACE:
+        raise ValueError("unsupported edit mode")
+    return True
+
+
 def route(config):
     model = config["model"]
     url = urlsplit(model["url"])
@@ -108,13 +142,42 @@ def target(name):
     return file
 
 
+def write_if_unchanged(name, file, identity, original, data):
+    """Write through the revalidated target only if it is the same file still holding the snapshot bytes."""
+    try:
+        current = target(name)
+        stream = current.open("r+b")
+    except (ValueError, FileNotFoundError):
+        raise InvalidAnswer(STALE_TARGET) from None
+    with stream:
+        status = os.fstat(stream.fileno())
+        if (current != file or (status.st_dev, status.st_ino) != identity
+                or stream.read(len(original) + 1) != original):
+            raise InvalidAnswer(STALE_TARGET)
+        stream.seek(0)
+        stream.write(data)
+        stream.truncate()
+
+
 def perform(config):
     model = route(config)
-    file = target(config["file"])
     review = os.environ["HARNESS_ROLE"] == "review"
-    instruction = ('Return only JSON {"approved":true} or {"approved":false}. Judge correctness independently.'
-                   if review else 'Return only JSON with a single "content" field containing the complete replacement file.')
-    brief = json.dumps({"task": config["task"], "filename": config["file"], "content": file.read_text(),
+    exact = exact_mode(config) and not review
+    file = target(config["file"])
+    if exact:
+        # Snapshot before the model runs; the edit applies to these exact bytes, line endings included.
+        with file.open("rb") as stream:
+            status = os.fstat(stream.fileno())
+            original = stream.read()
+        identity = (status.st_dev, status.st_ino)
+        content = original.decode("utf-8")
+        instruction = ('Return only JSON {"old": string, "new": string}. "old" must be copied exactly from content, '
+                       'including whitespace and line endings, and occur exactly once; "new" replaces it.')
+    else:
+        content = file.read_text()
+        instruction = ('Return only JSON {"approved":true} or {"approved":false}. Judge correctness independently.'
+                       if review else 'Return only JSON with a single "content" field containing the complete replacement file.')
+    brief = json.dumps({"task": config["task"], "filename": config["file"], "content": content,
                         "previous_check": os.environ.get("HARNESS_FEEDBACK", ""), "response": instruction})
     with tempfile.TemporaryDirectory() as tmp, Native(Path(tmp), model=model,
             binary=config["omo"], seconds=config.get("timeout", 60)) as rpc:
@@ -131,6 +194,9 @@ def perform(config):
                     pass
     if review:
         return 0 if parse_review(answer) else 1
+    if exact:
+        write_if_unchanged(config["file"], file, identity, original, parse_exact(answer, original))
+        return 0
     file.write_bytes(parse_candidate(answer))
     return 0
 
