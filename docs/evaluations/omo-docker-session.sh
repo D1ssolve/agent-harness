@@ -9,6 +9,7 @@ endpoint="$(docker_local context inspect "$context" --format '{{.Endpoints.docke
 dir="$(mktemp -d "${TMPDIR:-/tmp}/harness-omo-session.XXXXXXXX")"
 dir="$(cd "$dir" && pwd -P)"
 source_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo="$(cd "$source_dir/../.." && pwd -P)"
 # Verified arm64 image. Neither the user's OmO config nor a real checkout is mounted.
 image="node@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f"
 fetched=0
@@ -19,27 +20,25 @@ cleanup() {
   rm -rf -- "$dir"
 }
 trap cleanup EXIT
-mkdir "$dir/npm" "$dir/state" "$dir/work"
+mkdir "$dir/runtime" "$dir/state" "$dir/work"
+cp "$source_dir/omo-docker-session.mjs" "$dir/runtime/probe.mjs"
 if ! docker_local image inspect "$image" >/dev/null 2>&1; then
   docker_local pull --platform linux/arm64 "$image"
   fetched=1
 fi
 docker_local run --rm --pull=never --user "$(id -u):$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
-  --mount "type=bind,source=$dir/npm,target=/stage" --workdir /stage "$image" \
+  --mount "type=bind,source=$dir/runtime,target=/stage" --workdir /stage "$image" \
   npm install --registry=https://registry.npmjs.org --ignore-scripts --no-fund --no-audit --save-exact omo-ai@5.1.99
 printf '1\n' > "$dir/work/value.txt"
 chmod 0777 "$dir/work" "$dir/state"
 chmod 0666 "$dir/work/value.txt"
 # Mode bits apply only under our new, private temporary directory, for image UID 1000.
 session="$("/usr/bin/uuidgen" | tr '[:upper:]' '[:lower:]')"
+image_id="$(docker_local image inspect --format '{{.Id}}' "$image")"
 for phase in create resume; do
-  docker_local run --rm --pull=never --network=none --read-only --cap-drop=ALL \
-   --security-opt=no-new-privileges:true --pids-limit=80 --memory=1536m --cpus=2 \
-   --user 1000:1000 --tmpfs /tmp:rw,nosuid,nodev,size=32m --workdir /work \
-   --mount "type=bind,source=$dir/npm,target=/stage,readonly" \
-   --mount "type=bind,source=$source_dir/omo-docker-session.mjs,target=/proof/probe.mjs,readonly" \
-   --mount "type=bind,source=$dir/state,target=/state" \
-   --mount "type=bind,source=$dir/work,target=/work" \
-   "$image" node /proof/probe.mjs "$phase" "$session"
+  ( cd "$repo"
+    "${PYTHON:-python3}" -B -m harness.omo.docker_runner --root "$dir" --context "$context" \
+      --image-id "$image_id" "$phase" "$session"
+  )
 done
 test "$(cat "$dir/work/value.txt")" = 2
