@@ -50,6 +50,8 @@ def environment():
         "CI": "1",
         "LANG": "en_US.UTF-8",
         **omo_location(),
+        **{key: os.environ[key] for key in ("HARNESS_HERMES_USAGE", "HARNESS_HERMES_TOKEN_BUDGET")
+           if key in os.environ},
     }
 
 
@@ -72,7 +74,7 @@ def install_omo_provider():
     files = {name: (HERMES_INTEGRATION / "model-providers/omo-native" / name).read_bytes()
              for name in ("__init__.py", "plugin.yaml")}
     files.update({name: (ROOT / "harness/omo" / name).read_bytes()
-                  for name in ("native.py", "omo_chat.py", "chat_bridge.py", "workflows.py", "dialogue.py")})
+                  for name in ("native.py", "omo_chat.py", "chat_bridge.py", "workflows.py", "dialogue.py", "hermes_budget.py")})
     where = omo_location()
     if "HARNESS_OMO_BIN" not in where:
         raise SystemExit("OmO executable missing from PATH")

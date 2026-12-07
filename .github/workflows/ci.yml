@@ -30,6 +30,30 @@ jobs:
       - name: Unit tests
         run: python -m unittest discover -s tests -v
 
+  linux-isolation:
+    name: Linux Bubblewrap isolation
+    # Pinned: Ubuntu 24.04 confines unprivileged user namespaces through AppArmor, and this job
+    # must not relax that. 22.04 runs the distro's unprivileged Bubblewrap with stock settings.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+      - name: Configure git identity for fixture commits
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@localhost
+      - name: Real sandbox checks (fail instead of skipping)
+        env:
+          HARNESS_REQUIRE_BWRAP: "1"
+          PYTHONPATH: tests
+        run: python -m unittest -v test_loop test_native_proposal
+
   secrets:
     runs-on: ubuntu-latest
     steps:

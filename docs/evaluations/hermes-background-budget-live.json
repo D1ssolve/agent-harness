@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "date": "2026-12-06",
+  "runtime": "installed Hermes; real background review; OmO native; local Inkling via oMLX",
+  "parent_commit": "dd6466c63aeb369eca295430d882e63ca1ae0e18",
+  "measurement": "Synthetic snapshot; one manually triggered background review; no persistent user data",
+  "provider_requests": 1,
+  "cloud_requests": 0,
+  "shared_next_dispatch_threshold": 1,
+  "background_review_tokens": 4722,
+  "linked_to_engineering_run": false,
+  "foreground_provider_dispatch": false,
+  "foreground_stop": "hermes_budget_exhausted"
+}

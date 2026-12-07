@@ -1,9 +1,12 @@
 """Manual OmO controls through Hermes' existing scoped and approval-gated MCP client."""
+from collections.abc import Mapping
+from contextlib import closing
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import tempfile
 import uuid
 
@@ -123,7 +126,181 @@ def handle(call, selection, command, raw):
     return f"{ident} · {result['delivery']}"
 
 
+USAGE_FIELDS = ("prompt_tokens", "output_tokens", "total_tokens")
+ROLES = {"direct": "Hermes, основные запросы (логические, повторы не видны)",
+         "aux_turn": "Hermes, вспомогательные в ходе (попытки)",
+         "aux_background": "Hermes, фоновые вспомогательные без хода (попытки)",
+         "background_review": "Hermes, фоновый разбор навыков и памяти"}
+
+
+def _tokens(value):
+    return value if type(value) is int and 0 <= value <= 10**12 else None
+
+
+def _opaque_id(value):
+    return type(value) is str and 0 < len(value) <= 256
+
+
+def _hashed(parts):
+    return sha256(("omo-cause/v1\0" + json.dumps(parts)).encode()).hexdigest()
+
+
+def _turn_key(kw):
+    session, turn = kw.get("session_id"), kw.get("turn_id")
+    return _hashed(["turn", session, turn]) if _opaque_id(session) and _opaque_id(turn) else None
+
+
+def _usage_key(family, ident, retry):
+    return sha256(("omo-usage/v1\0" + json.dumps([family, ident, retry])).encode()).hexdigest()
+
+
+def _ensure_ledger(ledger):
+    if not ledger.exists():
+        ledger.parent.mkdir(mode=0o700, exist_ok=True)
+        os.close(os.open(ledger, os.O_WRONLY | os.O_CREAT, 0o600))
+
+
+def _association_tables(db):
+    db.execute("CREATE TABLE IF NOT EXISTS usage_origin ("
+               " usage_key TEXT NOT NULL, turn_key TEXT NOT NULL, PRIMARY KEY(usage_key, turn_key))")
+    db.execute("CREATE TABLE IF NOT EXISTS usage_launch ("
+               " tool_key TEXT NOT NULL, usage_key TEXT NOT NULL, turn_key TEXT NOT NULL, run_key TEXT NOT NULL,"
+               " PRIMARY KEY(tool_key, usage_key, turn_key, run_key))")
+    db.execute("CREATE INDEX IF NOT EXISTS usage_launch_run ON usage_launch(run_key)")
+    db.execute("CREATE INDEX IF NOT EXISTS usage_launch_turn ON usage_launch(turn_key)")
+
+
+def record_launch(ledger, kw):
+    """Associate successful launch responses only; store neither arguments nor returned text."""
+    if kw.get("tool_name") not in ("mcp__engineering__omo_engineer", "mcp__engineering__job_start"):
+        return
+    if kw.get("status") != "ok":
+        return
+    turn, tool, api = _turn_key(kw), kw.get("tool_call_id"), kw.get("api_request_id")
+    payload = kw.get("result")
+    if turn is None or not _opaque_id(tool) or not _opaque_id(api):
+        return
+    try:
+        if isinstance(payload, str):
+            if len(payload) > 65536:
+                return
+            payload = json.loads(payload)
+        if not isinstance(payload, dict) or "error" in payload or payload.get("truncated"):
+            return
+        payload = payload.get("result")
+        if isinstance(payload, str):
+            if len(payload) > 65536:
+                return
+            payload = json.loads(payload)
+        if not isinstance(payload, dict) or "error" in payload:
+            return
+        run = payload.get("run_id")
+        if type(run) is not str or len(run) != 36 or str(uuid.UUID(run)) != run:
+            return
+    except (ValueError, RecursionError):
+        return
+    _ensure_ledger(ledger)
+    with closing(sqlite3.connect(ledger, timeout=0.25)) as db, db:
+        _association_tables(db)
+        db.execute("INSERT OR IGNORE INTO usage_launch VALUES (?,?,?,?)",
+                   (_hashed(["tool", turn, tool]), _usage_key("direct", api, None), turn, _hashed(["run", run])))
+
+
+def _in_review_fork():
+    # Hermes binds provenance before firing hooks. Do not inspect prompts or thread names.
+    try:
+        from tools.skill_provenance import get_current_write_origin
+    except ImportError:
+        return False  # Older Hermes versions did not expose a reliable origin.
+    return get_current_write_origin() in {"background_review", "refine_review"}
+
+
+def record(ledger, family, post, kw):
+    """Upsert one Hermes request (family "direct") or auxiliary attempt (family "aux") by pseudonymous key."""
+    ident = kw.get("api_request_id")
+    if type(ident) is not str or not 0 < len(ident) <= 256:
+        return
+    if family == "aux":
+        retry = kw.get("retry_count")
+        if type(retry) is not int or not 0 <= retry < 10**6:
+            return
+        role = "aux_background" if kw.get("turn_id") in (None, "") else "aux_turn"
+    else:
+        retry, role = None, "direct"
+    if _in_review_fork():
+        role = "background_review"
+    key = _usage_key(family, ident, retry)
+    usage = kw.get("usage") if post else None
+    values = [_tokens(usage.get(f)) if isinstance(usage, Mapping) else None for f in USAGE_FIELDS]
+    _ensure_ledger(ledger)
+    with closing(sqlite3.connect(ledger, timeout=0.25)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS usage(key TEXT PRIMARY KEY, role TEXT NOT NULL, pre INTEGER NOT NULL,"
+                   " post INTEGER NOT NULL, prompt_tokens INTEGER, output_tokens INTEGER, total_tokens INTEGER)")
+        db.execute("INSERT INTO usage VALUES (?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET"
+                   " pre=max(pre, excluded.pre), post=max(post, excluded.post), "
+                   " role=CASE WHEN excluded.role='background_review' THEN excluded.role ELSE role END, "
+                   + ", ".join(f"{f}=coalesce(excluded.{f}, {f})" for f in USAGE_FIELDS),
+                   (key, role, int(not post), int(post), *values))
+        if role == "direct" and (turn := _turn_key(kw)) is not None:
+            _association_tables(db)
+            db.execute("INSERT OR IGNORE INTO usage_origin VALUES (?,?)", (key, turn))
+
+
+def summary(ledger):
+    if ledger is None:
+        return "Учёт токенов Hermes выключен. Включите HARNESS_HERMES_USAGE=1 и перезапустите Hermes."
+    lines = ["Токены Hermes · локальный журнал · стоимость не рассчитывается.",
+             "Исполнитель и ревьюер контроллера сюда не входят и учитываются отдельно."]
+    if not ledger.exists():
+        return "\n".join([*lines, "Записей пока нет."])
+    try:
+        with closing(sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            rows = {row[0]: row[1:] for row in db.execute(
+                "SELECT role, count(*), sum(pre), sum(post), sum(pre = 0), "
+                + ", ".join(f"count({f}), sum({f})" for f in USAGE_FIELDS) + " FROM usage GROUP BY role")}
+    except sqlite3.Error:
+        return "\n".join([*lines, "Журнал использования недоступен."])
+    for role, label in ROLES.items():
+        if role not in rows:
+            lines.append(f"{label}: записей нет")
+            continue
+        count, pre, post, post_only, *fields = rows[role]
+        lines.append(f"{label}: записей {count}, с pre {pre}, с post {post}, только post {post_only}")
+        for name, measured, subtotal in zip(USAGE_FIELDS, fields[::2], fields[1::2]):
+            value = (str(subtotal) if measured == count else
+                     f"итог неизвестен, подытог {subtotal}" if measured else "неизвестно")
+            lines.append(f"  {name}: {value} (измерено {measured}/{count})")
+    return "\n".join(lines)
+
+
 def register(ctx):
+    usage_enabled = os.environ.get("HARNESS_HERMES_USAGE") == "1"
+
+    def ledger():
+        from hermes_constants import get_hermes_home
+        return Path(get_hermes_home()) / "omo-sessions" / "usage.sqlite3"
+
+    def usage_hook(family, post):
+        def callback(**kw):
+            try:
+                record(ledger(), family, post, kw)
+            except Exception:
+                pass  # Fail open: usage accounting must neither disturb Hermes nor reveal paths or errors.
+        return callback
+
+    if usage_enabled:
+        def launch_hook(**kw):
+            try:
+                if not _in_review_fork():
+                    record_launch(ledger(), kw)
+            except Exception:
+                pass  # Observational only; never interfere with the engineering tool.
+
+        ctx.register_hook("post_tool_call", launch_hook)
+        for name, family, post in (("pre_api_request", "direct", False), ("post_api_request", "direct", True),
+                                   ("pre_auxiliary_call", "aux", False), ("post_auxiliary_call", "aux", True)):
+            ctx.register_hook(name, usage_hook(family, post))
+
     def dispatch(command, raw, session_id, platform):
         if platform not in {"cli", "tui", "desktop"} or not session_id:
             return "Управление сессиями доступно из локального терминала Hermes."
@@ -159,3 +336,10 @@ def register(ctx):
 
     ctx.register_command("omo", omo, "Управление сессиями OmO", "list|status|resume|finish", busy_policy="dispatch")
     ctx.register_command("omo_new", new, "Новая инженерная сессия OmO", "[--project ИМЯ] задача")
+
+    def usage(raw, *, session_id="", platform=""):
+        if platform not in {"cli", "tui", "desktop"}:
+            return "Учёт токенов доступен из локального терминала Hermes."
+        return summary(ledger() if usage_enabled else None)
+
+    ctx.register_command("omo_usage", usage, "Локальный учёт токенов Hermes", "", busy_policy="dispatch")

@@ -25,7 +25,23 @@ def _messages(messages):
     return result
 
 
-def complete(messages, tools=None, *, model="omo-native", tool_choice=None,
+def complete(messages, tools=None, **kwargs):
+    """Dispatch through the optional Hermes-profile admission limit."""
+    from .hermes_budget import HermesBudget
+    budget = HermesBudget.configured()
+    if budget is None:
+        return _complete(messages, tools, **kwargs)
+    budget.admit()
+    total = None
+    try:
+        result = _complete(messages, tools, **kwargs)
+        total = (result.get("usage") or {}).get("total_tokens")
+        return result
+    finally:
+        budget.settle(total)
+
+
+def _complete(messages, tools=None, *, model="omo-native", tool_choice=None,
              response_format=None, **kwargs):
     """Return an OpenAI-shaped response. Only Hermes executes returned tool calls."""
     tools = tools or []
