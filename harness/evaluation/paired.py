@@ -75,12 +75,25 @@ def compare_reports(left, right, left_config, right_config):
     if a.keys() != b.keys():
         raise ValueError("selected configurations have different case sets")
     pairs, costs = [], ([], [])
+    outcomes = dict.fromkeys(("both_accepted", "left_only", "right_only", "neither_accepted"), 0)
+    accepted_times = ([], [])
+    accepted_deltas = []
     usages = ({field: [] for field in _USAGE_FIELDS}, {field: [] for field in _USAGE_FIELDS})
     for case in sorted(a):
         old, new = a[case], b[case]
         old_receipt, new_receipt = old["verification_receipt"], new["verification_receipt"]
         if old["fixture_sha256"] != new["fixture_sha256"] or old_receipt["base_sha"] != new_receipt["base_sha"]:
             raise ValueError("paired trials have different fixture or base SHAs")
+        old_ok, new_ok = old["decision"] == "accepted", new["decision"] == "accepted"
+        outcome = ("both_accepted" if old_ok and new_ok else "left_only" if old_ok
+                   else "right_only" if new_ok else "neither_accepted")
+        outcomes[outcome] += 1
+        elapsed_delta = new["elapsed_seconds"] - old["elapsed_seconds"]
+        if old_ok and new_ok:
+            accepted_times[0].append(old["elapsed_seconds"])
+            accepted_times[1].append(new["elapsed_seconds"])
+            accepted_deltas.append(elapsed_delta)
+
         old_cost, new_cost = old.get("cost"), new.get("cost")
         delta = round(new_cost - old_cost, 6) if old_cost is not None and new_cost is not None else None
         if delta is not None:
@@ -106,7 +119,7 @@ def compare_reports(left, right, left_config, right_config):
                       "left": evidence(old, old_receipt, old_usage),
                       "right": evidence(new, new_receipt, new_usage),
                       "accepted_delta": int(new["decision"] == "accepted") - int(old["decision"] == "accepted"),
-                      "elapsed_seconds_delta": round(new["elapsed_seconds"] - old["elapsed_seconds"], 3),
+                      "elapsed_seconds_delta": round(elapsed_delta, 3),
                       "interventions_delta": new["interventions"] - old["interventions"],
                       "cost_delta_right_minus_left": delta,
                       "usage_delta_right_minus_left": usage_delta})
@@ -129,6 +142,14 @@ def compare_reports(left, right, left_config, right_config):
             "accepted_delta": right_summary["accepted"] - left_summary["accepted"],
             "median_seconds_delta": round(right_summary["median_seconds"] - left_summary["median_seconds"], 3),
             "interventions_delta": right_summary["interventions"] - left_summary["interventions"],
+            "acceptance_outcomes": outcomes,
+            "time_to_acceptance": {
+                "paired_cases": len(accepted_deltas),
+                "left_median_seconds": statistics.median(accepted_times[0]) if accepted_deltas else None,
+                "right_median_seconds": statistics.median(accepted_times[1]) if accepted_deltas else None,
+                "median_paired_delta_seconds": round(statistics.median(accepted_deltas), 3)
+                if accepted_deltas else None,
+            },
             "paired_cases": len(pairs), "paired_cost_observations": len(costs[0]),
             "cost_delta_right_minus_left": round(math.fsum(costs[1]) - math.fsum(costs[0]), 6) if costs[0] else None,
             "paired_usage_observations": {field: len(usages[0][field]) for field in _USAGE_FIELDS},

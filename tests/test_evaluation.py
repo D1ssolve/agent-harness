@@ -83,6 +83,10 @@ class EvaluationCorpusTests(unittest.TestCase):
         self.assertEqual((comparison["left"]["accepted"], comparison["right"]["accepted"]), (0, 2))
         self.assertEqual((comparison["paired_cases"], comparison["paired_cost_observations"]), (2, 1))
         self.assertEqual(comparison["cost_delta_right_minus_left"], -0.04)
+        self.assertEqual(comparison["time_to_acceptance"], {
+            "paired_cases": 0, "left_median_seconds": None, "right_median_seconds": None,
+            "median_paired_delta_seconds": None,
+        })
         self.assertEqual((comparison["left"]["cost_on_paired_observations"],
                           comparison["right"]["cost_on_paired_observations"]), (0.06, 0.02))
         self.assertEqual((comparison["accepted_delta"], comparison["median_seconds_delta"],
@@ -105,6 +109,38 @@ class EvaluationCorpusTests(unittest.TestCase):
                     del other["trials"][2]["verification_receipt"]["accepted_sha"]
                 with self.assertRaisesRegex(ValueError, message):
                     compare_reports(report, other, "A", "B")
+
+    def test_time_to_acceptance_uses_only_common_successes_and_paired_deltas(self):
+        trials = []
+        cases = [
+            ("one", ("accepted", 10), ("accepted", 4)),
+            ("two", ("accepted", 20), ("accepted", 100)),
+            ("three", ("accepted", 30), ("accepted", 23)),
+            ("left", ("accepted", 51), ("failed", 0.2)),
+            ("right", ("exhausted", 0.1), ("accepted", 1)),
+            ("neither", ("failed", 0.1), ("cancelled", 0.2)),
+        ]
+        for case, *sides in cases:
+            for config, (decision, elapsed) in zip(("A", "B"), sides):
+                trials.append({
+                    "case": case, "configuration": config, "fixture_sha256": "a" * 64,
+                    "decision": decision, "elapsed_seconds": elapsed,
+                    "attempts": 1, "interventions": 0,
+                    "verification_receipt": {
+                        "base_sha": "b" * 40, "decision": decision,
+                        "accepted_sha": "c" * 40 if decision == "accepted" else None,
+                    },
+                })
+        report = {"version": 1, "mode": "offline-controls", "model_used": False,
+                  "reviewer": "fixture-review", "budget": {"max_attempts": 1}, "trials": trials}
+        comparison = compare_reports(report, report, "A", "B")
+        self.assertEqual(comparison["acceptance_outcomes"], {
+            "both_accepted": 3, "left_only": 1, "right_only": 1, "neither_accepted": 1,
+        })
+        self.assertEqual(comparison["time_to_acceptance"], {
+            "paired_cases": 3, "left_median_seconds": 20, "right_median_seconds": 23,
+            "median_paired_delta_seconds": -6,
+        })
 
     def test_run_paired_alternates_order_and_rejects_duplicate_cases(self):
         repo = Path(__file__).resolve().parents[1]
