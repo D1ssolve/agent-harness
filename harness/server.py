@@ -51,7 +51,7 @@ def policy(data):
         isolation=isolation, runtimes=tuple(runtimes),
         native_proposal_only=data.get("native_proposal_only", False),
         max_tokens_by_role=data.get("max_tokens_by_role", {}),
-        shared_hermes_budget=data.get("shared_hermes_budget"))
+        shared_hermes_budget=data.get("shared_hermes_budget"), docker_verifier=data.get("docker_verifier"))
 
 
 def read_job(control, name, selected=None):
@@ -216,8 +216,8 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
     proposal = data.get("native_proposal_only") is True
     if proposal and (interactive or baseline is None or "worktree_binding" in data or workflow != "direct"
                      or plan is not None or keep_open or auto_intent is not None or contract is not None
-                     or data.get("isolation") != "bwrap"):
-        # First scope: an operator-registered, noninteractive direct baseline in a disposable bwrap worktree.
+                     or data.get("isolation") not in ("bwrap", "docker")):
+        # First scope: an operator-registered, noninteractive direct baseline with disposable offline verification.
         raise ValueError("native_proposal_unsupported")
     block_mcp = data.get("native_block_mcp", False)
     if type(block_mcp) is not bool:

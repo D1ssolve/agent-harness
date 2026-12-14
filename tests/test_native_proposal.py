@@ -433,6 +433,91 @@ class ProposalPipeline(PipelineFixture):
         self.assertEqual((self.repo / "app.py").read_text(), "VALUE = 1\n")
 
 
+class DockerProposalPipeline(PipelineFixture):
+    config = {"context": "desktop-linux", "image_id": "sha256:" + "a" * 64}
+
+    def setUp(self):
+        super().setUp()
+        profile = self.control / "jobs" / "base.json"
+        data = json.loads(profile.read_text())
+        data.update(isolation="docker", docker_verifier=self.config)
+        profile.write_text(json.dumps(data))
+
+    def test_missing_image_stops_before_model(self):
+        run = self.prepare()
+        with mock.patch.object(loop.docker_runner, "check_available",
+                               side_effect=loop.docker_runner.RunnerError("docker_image_failed")):
+            server.child(run)
+        state = loop.status(run / "run")
+        self.assertEqual(state["reason"], "isolation_unavailable/docker_image_failed")
+        self.assertIsNone(state["commit"])
+        self.assertFalse(self.trace.exists())
+
+    def test_docker_gate_result_controls_acceptance(self):
+        run = self.prepare()
+        def gate(root, *, context, image_id, argv, timeout, readonly_work, cancelled):
+            self.assertEqual((context, image_id), (self.config["context"], self.config["image_id"]))
+            self.assertEqual(argv[0], "/bin/sh")
+            self.assertTrue(readonly_work)
+            self.assertFalse(cancelled())
+            self.assertEqual((root / "work" / "app.py").read_text(), "VALUE = 2\n")
+            self.assertFalse((root / "work" / ".git").exists())
+            self.assertEqual([p.name for p in root.iterdir()], ["work"])
+            if self.reject_gate:
+                raise loop.docker_runner.RunnerError("docker_session_failed")
+            return ""
+        self.reject_gate = False
+        with mock.patch.object(loop.docker_runner, "check_available"), \
+                mock.patch.object(loop.docker_runner, "execute", side_effect=gate) as execute:
+            server.child(run)
+            accepted = loop.status(run / "run")
+            self.assertEqual(accepted["status"], "accepted", accepted["reason"])
+            self.assertEqual(accepted["verification_receipt"]["verifier_image_id"], self.config["image_id"])
+            self.assertEqual(accepted["verification_receipt"]["accepted_sha"], accepted["commit"])
+            self.assertEqual(self.trace.read_text().splitlines(), ["proposal", "review"])
+            self.trace.unlink()
+            self.reject_gate = True
+            failed = self.prepare()
+            server.child(failed)
+            rejected = loop.status(failed / "run")
+            self.assertEqual(rejected["reason"], "attempt_budget/gate/accept/docker_check_failed")
+            self.assertIsNone(rejected["commit"])
+            self.assertEqual(self.trace.read_text().splitlines(), ["proposal"])
+            self.assertEqual(execute.call_count, 2)
+        self.assertEqual((self.repo / "app.py").read_text(), "VALUE = 1\n")
+
+
+    @unittest.skipUnless(os.environ.get("HARNESS_DOCKER_VERIFIER_IMAGE"), "requires an operator-pinned Docker image")
+    def test_real_docker_verifies_and_rejects_without_touching_original(self):
+        profile = self.control / "jobs" / "base.json"
+        data = json.loads(profile.read_text())
+        data["docker_verifier"] = {
+            "context": os.environ.get("HARNESS_DOCKER_VERIFIER_CONTEXT", "desktop-linux"),
+            "image_id": os.environ["HARNESS_DOCKER_VERIFIER_IMAGE"],
+        }
+        data["gates"][0]["argv"] = ["/bin/sh", "-ec",
+            'test "$PWD" = /work; test ! -e .git; '
+            'test ! -e "$1"; test "$(cat app.py)" = "VALUE = 2"; '
+            '! touch verifier-must-not-write 2>/dev/null', "sh", str(self.secret)]
+        profile.write_text(json.dumps(data))
+        good_run = self.prepare()
+        server.child(good_run)
+        good = loop.status(good_run / "run")
+        self.assertEqual(good["status"], "accepted", good["reason"])
+        self.assertEqual(good["commit"], good["verification_receipt"]["accepted_sha"])
+        self.assertEqual(self.trace.read_text().splitlines(), ["proposal", "review"])
+        self.trace.unlink()
+        data["gates"][0]["argv"][2] += '; test "$(cat app.py)" = "VALUE = 99"'
+        profile.write_text(json.dumps(data))
+        bad_run = self.prepare()
+        server.child(bad_run)
+        bad = loop.status(bad_run / "run")
+        self.assertEqual(bad["reason"], "attempt_budget/gate/accept/docker_check_failed")
+        self.assertIsNone(bad["commit"])
+        self.assertEqual(self.trace.read_text().splitlines(), ["proposal"])
+        self.assertEqual((self.repo / "app.py").read_text(), "VALUE = 1\n")
+
+
 class RecordedProposal(unittest.TestCase):
     def test_pinned_fixture_and_parser_rejects_extra_path_and_no_op(self):
         raw = RECORDED

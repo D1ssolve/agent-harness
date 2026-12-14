@@ -8,7 +8,7 @@ import stat
 import subprocess
 import sys
 
-MODES = ("none", "bwrap")
+MODES = ("none", "bwrap", "docker")
 # Only root-owned system installs are trusted; the parent PATH is never consulted.
 BWRAP_PATHS = ("/usr/bin/bwrap", "/bin/bwrap")
 WORK = "/work"
@@ -36,8 +36,8 @@ def _check_runtime(path):
 def check_mode(mode, runtimes):
     if mode not in MODES:
         raise ValueError("invalid isolation mode")
-    if not isinstance(runtimes, tuple) or (mode == "none" and runtimes):
-        raise ValueError("runtimes require isolation")
+    if not isinstance(runtimes, tuple) or (mode != "bwrap" and runtimes):
+        raise ValueError("runtimes require bwrap isolation")
     for path in runtimes:
         _check_runtime(path)
 

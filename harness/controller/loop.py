@@ -20,6 +20,7 @@ import time
 if __name__ != "__main__":
     # The standalone step supervisor (python -I loop.py) only launches already prepared argv.
     from harness.controller import isolation
+    from harness.omo import docker_runner
     from harness.omo.hermes_budget import HermesBudget, HermesBudgetStop
 
 
@@ -58,6 +59,7 @@ class Policy:
     # Opt-in total-token admission per metered role, e.g. {"executor": 200000, "review": 50000}.
     max_tokens_by_role: dict = dataclasses.field(default_factory=dict)
     shared_hermes_budget: dict | None = None
+    docker_verifier: dict | None = None
 
 
 def _literal_path(path):
@@ -89,8 +91,17 @@ def _validate(p: Policy):
             or Path(shared["path"]).name != "provider-budget.sqlite3"):
         raise ValueError("invalid shared Hermes budget")
     isolation.check_mode(p.isolation, p.runtimes)
-    if type(p.native_proposal_only) is not bool or (p.native_proposal_only and p.isolation != "bwrap"):
-        raise ValueError("native proposal mode requires bwrap isolation")
+    if type(p.native_proposal_only) is not bool or (p.native_proposal_only and p.isolation not in ("bwrap", "docker")):
+        raise ValueError("native proposal mode requires bwrap or docker isolation")
+    docker = p.docker_verifier
+    if p.isolation == "docker":
+        if (not p.native_proposal_only or not isinstance(docker, dict)
+                or set(docker) != {"context", "image_id"}
+                or not isinstance(docker["context"], str) or not docker_runner.CONTEXT.fullmatch(docker["context"])
+                or not isinstance(docker["image_id"], str) or not docker_runner.IMAGE.fullmatch(docker["image_id"])):
+            raise ValueError("docker isolation requires a native proposal and a pinned local verifier")
+    elif docker is not None:
+        raise ValueError("docker verifier requires docker isolation")
     for path in p.allowed_paths:
         if not _literal_path(path):
             raise ValueError("allowed_paths must contain literal relative filenames")
@@ -228,7 +239,8 @@ def check_feedback(value):
     stage, name, result = (value.get(key) for key in ("stage", "check", "result"))
     if (stage not in ("gate", "review") or not isinstance(name, str)
             or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", name)
-            or not isinstance(result, str) or not re.fullmatch(r"exit_[1-9][0-9]{0,2}", result)):
+            or not isinstance(result, str) or (result != "docker_check_failed"
+                and not re.fullmatch(r"exit_[1-9][0-9]{0,2}", result))):
         return None
     feedback = {"stage": stage, "check": name, "result": result}
     if stage == "review":
@@ -563,6 +575,37 @@ def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_e
     return verdict
 
 
+
+def _docker_gate(folder, state, cmd, checkout, seconds, config):
+    """Verify a disposable read-only copy. Do not expose Git, provider credentials, or the host."""
+    if _cancelled(folder, state):
+        return "cancelled"
+    started = time.monotonic()
+    deadline = min(time.time() + seconds, state["deadline"])
+    _event(folder, state, "gate", name=cmd.name)
+    verdict = "launch_error"
+    try:
+        with tempfile.TemporaryDirectory(dir=folder / "scratch") as sandbox:
+            root = Path(sandbox)
+            shutil.copytree(checkout, root / "work", symlinks=True,
+                            ignore=lambda _path, names: [n for n in names if n.lower() == ".git"])
+            remaining = deadline - time.time()
+            if remaining < 1:
+                verdict = "timeout"
+            else:
+                docker_runner.execute(root, **config, argv=cmd.argv,
+                                      timeout=min(90, int(remaining)), readonly_work=True,
+                                      cancelled=lambda: _cancelled(folder, state))
+                verdict = "pass" if time.time() < deadline else "timeout"
+    except docker_runner.RunnerError as exc:
+        verdict = {"docker_session_failed": "docker_check_failed", "docker_session_timeout": "timeout",
+                   "docker_session_cancelled": "cancelled"}.get(str(exc), "launch_error")
+    except OSError:
+        verdict = "launch_error"
+    _event(folder, state, "gate_result", name=cmd.name, result=verdict, metrics=None,
+           elapsed_seconds=round(time.monotonic() - started, 3))
+    return verdict
+
 def _budgeted_step(p, *args, **kwargs):
     """Reserve in the controller, never give the worker the ledger path."""
     if p.shared_hermes_budget is None:
@@ -669,7 +712,7 @@ def _receipt_failure(attempt, route, reviewer):
     """Describe observed failure without trusting route labels or parsing arbitrary tool output."""
     def classify(step, command, phase):
         result = step["result"]
-        if not isinstance(result, str) or (result not in _STEP_FAILURES
+        if not isinstance(result, str) or (result not in _STEP_FAILURES and result != "docker_check_failed"
                                           and not re.fullmatch(r"exit_[1-9][0-9]{0,2}", result)):
             return None
         code = "result_not_recorded" if result == "no_result" else result
@@ -765,6 +808,8 @@ def _receipt(state, policy):
     result["unmetered_roles"] = ["hermes", "background"]
     if policy.isolation != "none":
         result["isolation"] = policy.isolation
+    if policy.docker_verifier is not None:
+        result["verifier_image_id"] = policy.docker_verifier["image_id"]
     if policy.native_proposal_only:
         result["native_proposal_only"] = True
     if policy.shared_hermes_budget is not None:
@@ -796,6 +841,8 @@ def _finish(folder, state, outcome, reason, *, policy=None):
 
 def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
     settings = dataclasses.asdict(p)
+    if p.docker_verifier is None:
+        settings.pop("docker_verifier")
     if p.isolation == "none":
         settings.pop("isolation")
         settings.pop("runtimes")  # Legacy profiles keep their original fingerprints.
@@ -849,7 +896,12 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
     if stop := _stop_reason(state):
         return _finish(folder, state, "exhausted", stop, policy=p)
     jail = None
-    if p.isolation != "none":
+    if p.isolation == "docker":
+        try:
+            docker_runner.check_available(**p.docker_verifier)
+        except docker_runner.RunnerError as exc:
+            return _finish(folder, state, "failed", "isolation_unavailable/" + str(exc), policy=p)
+    elif p.isolation == "bwrap":
         try:
             jail = (isolation.locate(p.isolation), runtimes)
         except isolation.Unavailable as exc:
@@ -867,6 +919,8 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
         try:
             # Confinement was located above; refuse here before any context reaches a model.
             proposal = _proposal_setup(folder, state, p)
+            if p.isolation == "docker" and not proposal["reviewer_outside"]:
+                raise ValueError("docker_native_reviewer_required")
         except ValueError as exc:
             return _finish(folder, state, "failed", "native_proposal/" + str(exc), policy=p)
 
@@ -927,8 +981,11 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
                     inspect = _tree(folder, state, f"check-{state['attempt']}-{i}", commit)
                 execute = _budgeted_step if role == "review" else _execute
                 policy_arg = (p,) if role == "review" else ()
-                verdict = execute(*policy_arg, folder, lock, state, check, inspect, role, p.step_seconds,
-                                   jail=jail, extra_env=extra, candidate=commit, native=native)
+                if role == "gate" and p.isolation == "docker":
+                    verdict = _docker_gate(folder, state, check, inspect, p.step_seconds, p.docker_verifier)
+                else:
+                    verdict = execute(*policy_arg, folder, lock, state, check, inspect, role, p.step_seconds,
+                                      jail=jail, extra_env=extra, candidate=commit, native=native)
                 if inspect is not None:
                     _git(folder, clone, "worktree", "remove", "--force", inspect)
                 if verdict != "pass":
@@ -974,7 +1031,7 @@ def run(repo: Path, run_dir: Path, policy: Policy, *, cancel_file: Path | None =
         if supplied.is_symlink() or any(ledger == root or ledger.is_relative_to(root) for root in (repo, folder)):
             raise ValueError("shared Hermes budget must be outside the repo and run directory")
     runtimes = ()
-    if policy.isolation != "none":
+    if policy.isolation == "bwrap":
         runtimes = isolation.mounts(policy.runtimes, (repo, folder, folder.parent, Path(__file__).resolve().parents[2]))
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = os.open(folder, os.O_RDONLY)

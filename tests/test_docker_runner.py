@@ -34,6 +34,21 @@ class DockerRunnerTests(unittest.TestCase):
                                   f"type=bind,src={self.path}/state,dst=/state",
                                   f"type=bind,src={self.path}/work,dst=/work"])
 
+    def test_verifier_mounts_work_readonly(self):
+        args = dr._plan(self.path, IMAGE, ("/bin/sh", "-ec", "true"), readonly_work=True)
+        self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--mount"],
+                         [f"type=bind,src={self.path}/work,dst=/work,readonly"])
+
+    def test_verifier_requires_the_local_linux_image(self):
+        with patch.object(dr.shutil, "which", return_value="/usr/bin/docker"), \
+                patch.object(dr, "_endpoint", return_value=ENDPOINT), \
+                patch.object(dr, "_command", side_effect=["linux " + IMAGE, "windows " + IMAGE]) as command:
+            dr.check_available("local", IMAGE)
+            with self.assertRaisesRegex(dr.RunnerError, "docker_linux_image_required"):
+                dr.check_available("local", IMAGE)
+        self.assertTrue(all("inspect" in call.args[0] and "pull" not in call.args[0]
+                            for call in command.call_args_list))
+
     def test_rejects_remote_daemon_and_path_escape(self):
         with patch.object(dr, "_command", return_value="tcp://localhost:2375"):
             with self.assertRaisesRegex(dr.RunnerError, "local_docker_required"):

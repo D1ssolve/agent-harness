@@ -57,7 +57,7 @@ def _command(argv, env, stage, *, timeout=10):
     return result.stdout.strip()
 
 
-def _attach(argv, env, timeout):
+def _attach(argv, env, timeout, *, cancelled=None):
     """Bound caller memory as well as time. Docker stderr never reaches a receipt."""
     deadline = time.monotonic() + timeout
     try:
@@ -70,8 +70,12 @@ def _attach(argv, env, timeout):
         descriptor = child.stdout.fileno()
         while True:
             remaining = deadline - time.monotonic()
-            if remaining <= 0 or not select.select([descriptor], [], [], remaining)[0]:
+            if cancelled is not None and cancelled():
+                raise RunnerError("docker_session_cancelled")
+            if remaining <= 0:
                 raise RunnerError("docker_session_timeout")
+            if not select.select([descriptor], [], [], min(remaining, 0.1) if cancelled is not None else remaining)[0]:
+                continue
             chunk = os.read(descriptor, min(8192, MAX_OUTPUT + 1 - len(output)))
             if not chunk:
                 break
@@ -107,23 +111,41 @@ def _endpoint(binary, context, env):
     return url
 
 
-def _plan(root, image_id, argv):
+def _plan(root, image_id, argv, *, readonly_work=False):
     if not isinstance(image_id, str) or not IMAGE.fullmatch(image_id):
         raise RunnerError("immutable_image_id_required")
     if not argv or not all(isinstance(a, str) and a and "\x00" not in a for a in argv):
         raise RunnerError("invalid_runner_command")
+    mounts = ["--mount", _mount(root, "work", "/work", readonly=readonly_work)]
+    if not readonly_work:
+        mounts = ["--mount", _mount(root, "runtime", "/stage", readonly=True),
+                  "--mount", _mount(root, "state", "/state"), *mounts]
     return [
         "create", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
         "--security-opt=no-new-privileges:true", "--pids-limit=80", "--memory=1536m", "--cpus=2",
         "--user=1000:1000", "--tmpfs=/tmp:rw,nosuid,nodev,size=32m", "--workdir=/work",
-        "--mount", _mount(root, "runtime", "/stage", readonly=True),
-        "--mount", _mount(root, "state", "/state"),
-        "--mount", _mount(root, "work", "/work"),
+        *mounts,
         "--entrypoint", argv[0], image_id, *argv[1:],
     ]
 
 
-def execute(root, *, context, image_id, argv, timeout=45):
+
+def check_available(context, image_id):
+    """Only inspect a local, already-present Linux image. Never pull at run time."""
+    if not isinstance(image_id, str) or not IMAGE.fullmatch(image_id):
+        raise RunnerError("immutable_image_id_required")
+    binary = shutil.which("docker")
+    if not binary:
+        raise RunnerError("docker_unavailable")
+    env = _env()
+    endpoint = _endpoint(binary, context, env)
+    with tempfile.TemporaryDirectory(prefix="harness-docker-config-") as config:
+        result = _command([binary, "--config", config, "--host", endpoint, "image", "inspect",
+                           "--format", "{{.Os}} {{.Id}}", image_id], env, "docker_image")
+    if result != "linux " + image_id:
+        raise RunnerError("docker_linux_image_required")
+
+def execute(root, *, context, image_id, argv, timeout=45, readonly_work=False, cancelled=None):
     """Run a trusted container command. Keep only the session's owned directories."""
     root = _directory(Path(root))
     info = root.stat()
@@ -131,7 +153,7 @@ def execute(root, *, context, image_id, argv, timeout=45):
         raise RunnerError("private_session_root_required")
     if type(timeout) is not int or not 1 <= timeout <= 90:
         raise RunnerError("invalid_session_deadline")
-    command = _plan(root, image_id, argv)
+    command = _plan(root, image_id, argv, readonly_work=readonly_work)
     binary = shutil.which("docker")
     if not binary:
         raise RunnerError("docker_unavailable")
@@ -154,7 +176,9 @@ def execute(root, *, context, image_id, argv, timeout=45):
             if not CID.fullmatch(identity):
                 raise RunnerError("container_identity_unavailable")
             try:
-                output = _attach([*client, "start", "--attach", identity], env, timeout)
+                if cancelled is not None and cancelled():
+                    raise RunnerError("docker_session_cancelled")
+                output = _attach([*client, "start", "--attach", identity], env, timeout, cancelled=cancelled)
             except BaseException:
                 try:
                     _command([*client, "rm", "--force", "--volumes", identity], env, "docker_cleanup")

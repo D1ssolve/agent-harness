@@ -551,7 +551,7 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(s["status"], "accepted")
         settings = asdict(replace(self.policy, max_tokens_by_role=limits))
         for key in ("max_cost_usd", "conditional_gates", "isolation", "runtimes", "native_proposal_only",
-                    "shared_hermes_budget"):
+                    "shared_hermes_budget", "docker_verifier"):
             settings.pop(key)
         self.assertEqual(s["policy"], hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest())
         self.assertNotEqual(s["policy"], legacy["policy"])
@@ -570,13 +570,14 @@ class LoopTests(unittest.TestCase):
         s = self.run_job()
         settings = asdict(self.policy)
         for key in ("max_cost_usd", "conditional_gates", "isolation", "runtimes", "native_proposal_only",
-                    "max_tokens_by_role", "shared_hermes_budget"):
+                    "max_tokens_by_role", "shared_hermes_budget", "docker_verifier"):
             settings.pop(key)
         self.assertEqual(s["policy"], hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest())
         self.assertNotIn("max_tokens_by_role", s["verification_receipt"])
         self.assertNotIn("isolation", s["verification_receipt"])
         self.assertNotIn("native_proposal_only", s["verification_receipt"])
         self.assertNotIn("shared_hermes_token_limit", s["verification_receipt"])
+        self.assertNotIn("verifier_image_id", s["verification_receipt"])
 
     def test_isolation_fails_closed_without_dispatch(self):
         marker = self.root / "dispatched"
