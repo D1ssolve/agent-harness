@@ -1,21 +1,34 @@
 # agent-harness
 
-**Чат Hermes поверх OmO с внешним контроллером проверок.** Модель предлагает изменение, а контроллер решает, принять ли его.
+**Agent-harness для проверки правок AI-агентов в Hermes Agent и Oh My OpenAgent (OmO).** Поставь задачу в чате и получи правку со сборкой, тестами и ревью либо причину, почему её не приняли.
 
 [![CI](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab.svg)
 
-[English](README.md) · Русский · [Архитектура](ARCHITECTURE.md) · [Участие](CONTRIBUTING.md)
+[English](README.md) · Русский · [Демо](#демо) · [Как начать](#как-начать) · [Архитектура](ARCHITECTURE.md) · [Участие](CONTRIBUTING.md)
 
-![agent-harness: модель предлагает, контроллер решает](docs/assets/agent-harness.gif)
+## Демо
+
+[![40-секундная видеоинструкция: запрос в Hermes, проверка в Docker и принятый коммит](docs/assets/agent-harness-demo-cover.jpg)](docs/assets/agent-harness-demo-ru.mp4?raw=true)
+
+[Смотреть видео (40 секунд, MP4)](docs/assets/agent-harness-demo-ru.mp4?raw=true) · [Отчёт о живом облачном прогоне с Docker](https://github.com/D1ssolve/agent-harness/blob/4bf7b30a99b8fc561b2092f17a9c78944e7ff352/docs/evaluations/cloud-docker-mvp.md)
+
+- **Проверка вместо обещания.** В отчёте видно, какие проверки прошли, и к какому коммиту они относятся.
+- **Изоляция Docker.** В зарегистрированной задаче облачная модель предлагает правку без инструментов. Docker проверяет её в отдельной копии без сети, с файлами только для чтения.
+- **Два сценария Git.** В выбранном worktree видно, какие проверки отработали (`checked`); в отдельной копии контроллер может принять проверенный коммит (`accepted`).
 
 Рабочий интерфейс — чат Hermes. Он хранит память между сессиями и передаёт текстовые запросы, включая фоновый разбор опыта, провайдеру `omo-native`. Провайдер открывает OmO по локальному RPC. OmO выбирает облачную модель и авторизацию из своего профиля. Отдельный ключ для Hermes не требуется.
 
 ## Как начать
 
+Требуются Python 3.11+, Git и авторизованный OmO. Нужен также установленный Hermes или [установка через профиль проекта](README.md#prerequisites).
+
 ```sh
+git clone https://github.com/D1ssolve/agent-harness.git ~/dev/agent-harness
 cd ~/dev/agent-harness
+python3 -I harness/setup_hermes.py connect-omo
+python3 harness/controller/demo.py --name omo-demo --allow-native
 ./hermes
 ```
 

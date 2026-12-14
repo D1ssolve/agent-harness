@@ -1,14 +1,24 @@
 # agent-harness
 
-**Hermes chat over OmO, with an external verification controller.** The model proposes a change; the controller decides whether it is accepted.
+**An AI coding-agent harness for Hermes Agent and Oh My OpenAgent (OmO).** Ask for a change in chat. Get a patch tied to build, test, and review results, or a clear reason it was rejected.
 
 [![CI](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab.svg)
 
-English · [Русский](README.ru.md) · [Quick start](#quick-start) · [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
+English · [Русский](README.ru.md) · [Watch demo](#demo) · [Quick start](#quick-start) · [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
 
-![agent-harness: the model proposes, the controller decides](docs/assets/agent-harness.gif)
+## Demo
+
+[![Watch the 40-second agent-harness walkthrough: Hermes request, Docker verification, and accepted commit](docs/assets/agent-harness-demo-cover.jpg)](docs/assets/agent-harness-demo-ru.mp4?raw=true)
+
+[Watch the 40-second walkthrough (Russian captions, MP4)](docs/assets/agent-harness-demo-ru.mp4?raw=true) · [Read the live cloud + Docker verification report](https://github.com/D1ssolve/agent-harness/blob/4bf7b30a99b8fc561b2092f17a9c78944e7ff352/docs/evaluations/cloud-docker-mvp.md)
+
+## What you get
+
+- **Patch verification, not just an AI code review:** the controller can require builds, tests, and a separate review, then records which checks passed against an exact commit SHA.
+- **Docker sandbox for verification:** in a registered cloud job, the model proposes a patch without tools; Docker checks a read-only copy of the candidate without network access. [Configure this mode](https://github.com/D1ssolve/agent-harness/blob/4bf7b30a99b8fc561b2092f17a9c78944e7ff352/docs/project/TASK_CONTRACT.md#проверки-предложения-в-docker-desktop).
+- **Git worktree integration:** work in a selected checkout or use a separate copy for isolated acceptance. In a selected worktree, `checked` reports what ran; it does not imply an `accepted` commit.
 
 Your working interface is the [Hermes Agent](https://github.com/NousResearch/hermes-agent) chat. Hermes keeps memory across sessions and sends every text request, including its background experience review, to the `omo-native` model provider. The provider talks to [OmO](https://github.com/code-yeongyu/oh-my-openagent) over local RPC, and OmO picks the cloud model and credentials from its own profile. Hermes needs no API key of its own.
 
@@ -37,7 +47,7 @@ The package itself has no third-party dependencies.
 ## Quick start
 
 ```sh
-git clone <this repository> ~/dev/agent-harness
+git clone https://github.com/D1ssolve/agent-harness.git ~/dev/agent-harness
 cd ~/dev/agent-harness
 python3 -I harness/setup_hermes.py connect-omo   # private Hermes profile in .runtime/
 ./hermes
