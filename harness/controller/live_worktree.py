@@ -3,10 +3,11 @@ import fcntl
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import time
 
-from harness.controller import loop
+from harness.controller import loop, worktree_state
 from harness.workspace import binding
 
 
@@ -60,18 +61,30 @@ def run(folder, spec):
                                            str(folder / "native-task.json")))
             verdict = loop._execute(work, lock.fileno(), state, cmd, tree, "executor", 900)
             if verdict == "pass":
+                expected = worktree_state.fingerprint(work, tree, state["deadline"])
+                state["verification_input_sha256"] = expected
                 for check in gates(tree):
                     if binding(tree) != spec:
                         raise ValueError("worktree_changed")
                     verdict = loop._execute(work, lock.fileno(), state, check, tree, "gate", 300,
                                             extra_env={"GOPROXY": "off", "GOTOOLCHAIN": "local"})
                     state["checks"][check.name] = verdict
+                    if verdict not in {"cancelled", "timeout", "budget"}:
+                        if binding(tree) != spec:
+                            raise ValueError("worktree_changed")
+                        if worktree_state.fingerprint(work, tree, state["deadline"]) != expected:
+                            raise ValueError("worktree_changed_during_checks")
                     if verdict != "pass":
                         break
         except ValueError as error:
             verdict = str(error)
+        except (loop.BudgetExpired, subprocess.TimeoutExpired):
+            verdict = "time_budget"
+        except (OSError, subprocess.CalledProcessError):
+            verdict = "worktree_verification_unavailable"
         if loop._cancelled(work, state):
             verdict = "cancelled"
         if verdict != "pass":
             return loop._finish(work, state, "cancelled" if verdict == "cancelled" else "failed", verdict)
+        state["checked_sha256"] = expected
         return loop._finish(work, state, "checked", "worktree_checks_passed")

@@ -7,11 +7,13 @@ import subprocess
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
 
 from harness import server, setup_hermes
+from harness.controller import live_worktree, worktree_state
 from harness.controller.live_worktree import GATE_PATH
 from test_omo_chat import FAKE
 from harness.workspace import authorize, binding, select_workspace, session_binding
@@ -102,6 +104,8 @@ class WorkspaceTests(unittest.TestCase):
         count = self.git(self.tree, "worktree", "list", "--porcelain")
         result = self.run_job("one")
         self.assertEqual(result["status"],"checked",result)
+        self.assertRegex(result["checked_sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(result["checked_sha256"], result["verification_input_sha256"])
         self.assertEqual(result["worktree"],str(self.tree))
         self.assertEqual(result["checks"],{"unstaged-whitespace":"pass","staged-whitespace":"pass"})
         self.assertEqual((self.tree/"input").read_text(),"new")
@@ -112,6 +116,77 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.git(self.tree,"worktree","list","--porcelain"),count)
         self.assertEqual(self.run_job("one")["run_id"],result["run_id"])
         self.assertFalse(any(self.control.rglob("clone")))
+
+    def test_fingerprint_tracks_index_and_visible_files_without_following_links(self):
+        check = self.root / "fingerprint"
+        check.mkdir()
+        (self.tree / ".gitignore").write_text("ignored\n")
+        outside = self.root / "outside"
+        outside.write_text("first")
+        (self.tree / "link").symlink_to(outside)
+
+        def snapshot():
+            return worktree_state.fingerprint(check, self.tree, time.time() + 10)
+
+        original = snapshot()
+        outside.write_text("second")
+        (self.tree / "ignored").write_text("build output")
+        self.assertEqual(snapshot(), original)
+        (self.tree / "visible").write_text("untracked")
+        untracked = snapshot()
+        self.assertNotEqual(untracked, original)
+        self.git(self.tree, "add", "visible")
+        self.assertNotEqual(snapshot(), untracked)  # Same file bytes, changed index.
+        (self.tree / "input").unlink()
+        missing = snapshot()
+        (self.tree / "input").write_text("new bytes")
+        self.assertNotEqual(snapshot(), missing)
+
+    def test_same_branch_edit_during_gate_does_not_report_checked(self):
+        job = self.root / "gate-race"
+        job.mkdir()
+        ready = self.root / "read-before-edit"
+        edited = self.root / "write-complete"
+        actual_execute = live_worktree.loop._execute
+        with patch.object(live_worktree.loop, "_execute", wraps=actual_execute) as execute:
+            def substitute_executor(folder, lock, state, cmd, cwd, role, seconds, **kw):
+                if role == "executor":
+                    return "pass"
+                return actual_execute(folder, lock, state, cmd, cwd, role, seconds, **kw)
+            execute.side_effect = substitute_executor
+            script = f"""
+from pathlib import Path
+import time
+assert Path("input").read_text() == "original"
+Path({str(ready)!r}).touch()
+deadline = time.monotonic() + 5
+while not Path({str(edited)!r}).exists() and time.monotonic() < deadline:
+    time.sleep(.01)
+assert Path({str(edited)!r}).exists()
+"""
+            gate = live_worktree.loop.Gate("slow-check", (sys.executable, "-I", "-c", script))
+
+            def write_while_check_runs():
+                deadline = time.monotonic() + 5
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                if ready.exists():
+                    (self.tree / "input").write_text("manual edit")
+                    edited.touch()
+
+            writer = threading.Thread(target=write_while_check_runs)
+            writer.start()
+            try:
+                with patch.object(live_worktree, "gates", return_value=[gate]):
+                    result = live_worktree.run(job, self.selected)
+            finally:
+                writer.join()
+        self.assertTrue(edited.exists())
+        self.assertEqual(result["checks"], {"slow-check": "pass"})
+        self.assertEqual((result["status"], result["reason"]),
+                         ("failed", "worktree_changed_during_checks"))
+        self.assertNotIn("checked_sha256", result)
+        self.assertEqual((self.tree / "input").read_text(), "manual edit")
 
     def test_gate_failure_keeps_work_and_index(self):
         (self.tree / "other").write_text("has trailing space \n")

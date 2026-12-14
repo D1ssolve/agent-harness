@@ -1,0 +1,536 @@
+{
+  "version": 1,
+  "harness_sha": "fda4afb3a2ec8e344e52ec5967c22ff9447bff13",
+  "model_weights_revision": "8b2b98c00a6b4d291155e4890773ca8f769aee53",
+  "machine": "MacBook Air, Apple M4, 32 GiB",
+  "isolation_claim": "synthetic temporary checkout, no-tools route; no macOS OS sandbox assertion",
+  "fixture": {
+    "task": "Fix this Go function that returns a page of records for an HTTP JSON endpoint. Offset is zero-based; treat negative offsets as zero. If limit is nonpositive or no records remain, return a non-nil empty slice so it serializes as []. Otherwise return at most limit existing records. The result must not share the input's backing array, because the caller may edit it. Handle offsets and limits up to the largest int without overflow or panic. Do not change the function signature or add imports. Return only the complete Go file beginning with package pagination, no explanation.\n\nCurrent file:\n\npackage pagination\n\nfunc Page(rows []string, offset, limit int) []string {\n    return rows[offset:offset+limit]\n}\n",
+    "starter": "package pagination\n\nfunc Page(rows []string, offset, limit int) []string {\n    return rows[offset:offset+limit]\n}\n",
+    "checks": "package pagination\n\nimport (\"testing\"; \"slices\"; \"math\"; \"encoding/json\")\n\nfunc TestPage(t *testing.T) {\n    rows:=[]string{\"a\",\"b\",\"c\",\"d\"}\n    cases:=[]struct { at,n int; want []string }{\n        {0,2,[]string{\"a\",\"b\"}},{1,2,[]string{\"b\",\"c\"}},{-5,1,[]string{\"a\"}},\n        {3,10,[]string{\"d\"}},{4,2,[]string{}},{5,2,[]string{}},\n        {0,0,[]string{}},{1,-1,[]string{}},{1,math.MaxInt,[]string{\"b\",\"c\",\"d\"}},\n        {math.MinInt,math.MaxInt,[]string{\"a\",\"b\",\"c\",\"d\"}},\n        {math.MaxInt,math.MaxInt,[]string{}},\n    }\n    for i,c:=range cases {\n        func() {\n            defer func(){if p:=recover();p!=nil {t.Errorf(\"case %d panicked: %v\",i,p)}}()\n            got:=Page(rows,c.at,c.n)\n            if got==nil||!slices.Equal(got,c.want){t.Errorf(\"case %d: got %#v, want %#v\",i,got,c.want)}\n        }()\n    }\n}\nfunc TestPageOwnsResult(t *testing.T) {\n    rows:=[]string{\"a\",\"b\",\"c\"}\n    page:=Page(rows,1,1)\n    if len(page)!=1 {t.Fatalf(\"length: %d\",len(page))}\n    page[0]=\"new\"\n    if rows[1]!=\"b\" {t.Error(\"result shares input backing array\")}\n    rows[1]=\"other\"\n    if page[0]!=\"new\" {t.Error(\"input change affected result\")}\n    got,err:=json.Marshal(Page(nil,0,1))\n    if err!=nil||string(got)!=\"[]\" {t.Errorf(\"empty JSON: %s (%v)\",got,err)}\n}\n",
+    "reference": "package pagination\n\nfunc Page(rows []string, offset, limit int) []string {\n    if offset < 0 { offset = 0 }\n    if limit <= 0 || offset >= len(rows) { return []string{} }\n    n := len(rows)-offset\n    if limit < n { n = limit }\n    result := make([]string, n)\n    copy(result, rows[offset:offset+n])\n    return result\n}\n"
+  },
+  "structured_failure_observed": "panic: makeslice: len out of range",
+  "runs": [
+    {
+      "mode": "default_prompt",
+      "harness_head": "fda4afb3a2ec8e344e52ec5967c22ff9447bff13",
+      "model": "Qwen3.5-9B-4bit",
+      "endpoint": "authenticated local oMLX, through private one-request loopback test adapter",
+      "fixture": "Go pagination",
+      "starter_sha256": "c7af30eeccd19ddbe5b4f67b0be093a7c269908fb56d80e7d03cb87824b6b007",
+      "tests_sha256": "823a656e8acbff6fabd303eb861bb225d8049ae243b9bad33ffdab2e87020eab",
+      "starter_go_test_exit": 1,
+      "reference_go_test_exit": 0,
+      "original_unchanged": true,
+      "response_observation": {
+        "chat_requests": 1,
+        "upstream_status": 200,
+        "rejected_requests": 0
+      },
+      "elapsed_sec": 43.096,
+      "decision": "exhausted",
+      "reason": "attempt_budget/exit_30",
+      "attempts": 1,
+      "escalations": 0,
+      "accept_sha": null,
+      "receipt": {
+        "version": 1,
+        "decision": "exhausted",
+        "reason": "attempt_budget/exit_30",
+        "base_sha": "efaca276b5564810415f27b90f1b62d66514f1e5",
+        "accepted_sha": null,
+        "policy_sha256": "17bfe5039dbbdb6a5432c503e4374adf422a2320821156fd9603fba3dc14928f",
+        "attempts": [
+          {
+            "attempt": 1,
+            "candidate_sha": null,
+            "executor": {
+              "name": "local-omlx-omo",
+              "result": "exit_30"
+            },
+            "checks": [
+              {
+                "role": "gate",
+                "name": "one-function-no-imports",
+                "result": "not_run"
+              },
+              {
+                "role": "gate",
+                "name": "go-pagination",
+                "result": "not_run"
+              },
+              {
+                "role": "review",
+                "name": "independent-copy-and-json",
+                "result": "not_run"
+              }
+            ],
+            "rollback_reason": "exit_30",
+            "failure": {
+              "phase": "executor",
+              "code": "invalid_response_json",
+              "rollback_recorded": true,
+              "next_action": "stopped"
+            }
+          }
+        ],
+        "metering_by_role": {
+          "executor": {
+            "dispatches": 1,
+            "cost_reports": 0,
+            "token_reports": {
+              "input": 1,
+              "output": 1,
+              "cacheRead": 1,
+              "cacheWrite": 1,
+              "total": 1
+            },
+            "cost": null,
+            "usage": {
+              "input": 6956,
+              "output": 60,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 7016
+            }
+          },
+          "review": {
+            "dispatches": 0,
+            "cost_reports": 0,
+            "token_reports": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0
+            },
+            "cost": null,
+            "usage": null
+          }
+        },
+        "unmetered_roles": [
+          "hermes",
+          "background"
+        ]
+      }
+    },
+    {
+      "mode": "compact_prompt",
+      "harness_head": "fda4afb3a2ec8e344e52ec5967c22ff9447bff13",
+      "model": "Qwen3.5-9B-4bit",
+      "endpoint": "authenticated local oMLX, through private one-request loopback test adapter",
+      "fixture": "Go pagination, lean system prompt, unchanged response request",
+      "starter_sha256": "c7af30eeccd19ddbe5b4f67b0be093a7c269908fb56d80e7d03cb87824b6b007",
+      "tests_sha256": "823a656e8acbff6fabd303eb861bb225d8049ae243b9bad33ffdab2e87020eab",
+      "starter_go_test_exit": 1,
+      "reference_go_test_exit": 0,
+      "original_unchanged": true,
+      "response_observation": {
+        "chat_requests": 1,
+        "upstream_status": 200,
+        "rejected_requests": 0
+      },
+      "elapsed_sec": 31.423,
+      "decision": "exhausted",
+      "reason": "attempt_budget/gate/go-pagination/exit_1",
+      "attempts": 1,
+      "escalations": 0,
+      "accept_sha": null,
+      "receipt": {
+        "version": 1,
+        "decision": "exhausted",
+        "reason": "attempt_budget/gate/go-pagination/exit_1",
+        "base_sha": "e3491162fdaccedb80c307b6c93411f7fd17187b",
+        "accepted_sha": null,
+        "policy_sha256": "b9854fd49f2b72667fdb976cd79084b603f6991dc91d0d7eb10ee79ac4dc310a",
+        "attempts": [
+          {
+            "attempt": 1,
+            "candidate_sha": "289a6e48ff84f83caa59d75dcb06a4c3af84c785",
+            "executor": {
+              "name": "local-omlx-omo",
+              "result": "pass"
+            },
+            "checks": [
+              {
+                "role": "gate",
+                "name": "one-function-no-imports",
+                "result": "pass"
+              },
+              {
+                "role": "gate",
+                "name": "go-pagination",
+                "result": "exit_1"
+              },
+              {
+                "role": "review",
+                "name": "independent-copy-and-json",
+                "result": "not_run"
+              }
+            ],
+            "rollback_reason": "gate/go-pagination/exit_1",
+            "check_feedback": {
+              "stage": "gate",
+              "check": "go-pagination",
+              "result": "exit_1"
+            },
+            "failure": {
+              "phase": "gate",
+              "code": "exit_1",
+              "check": "go-pagination",
+              "rollback_recorded": true,
+              "next_action": "stopped"
+            }
+          }
+        ],
+        "metering_by_role": {
+          "executor": {
+            "dispatches": 1,
+            "cost_reports": 0,
+            "token_reports": {
+              "input": 1,
+              "output": 1,
+              "cacheRead": 1,
+              "cacheWrite": 1,
+              "total": 1
+            },
+            "cost": null,
+            "usage": {
+              "input": 1408,
+              "output": 349,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 1757
+            }
+          },
+          "review": {
+            "dispatches": 0,
+            "cost_reports": 0,
+            "token_reports": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0
+            },
+            "cost": null,
+            "usage": null
+          }
+        },
+        "unmetered_roles": [
+          "hermes",
+          "background"
+        ]
+      }
+    },
+    {
+      "mode": "anchored",
+      "harness_head": "fda4afb3a2ec8e344e52ec5967c22ff9447bff13",
+      "model": "Qwen3.5-9B-4bit",
+      "endpoint": "authenticated local oMLX, through private one-request loopback test adapter",
+      "fixture": "Go pagination, lean prompt, trusted function anchor and explicit safe-boundary criterion",
+      "starter_sha256": "c7af30eeccd19ddbe5b4f67b0be093a7c269908fb56d80e7d03cb87824b6b007",
+      "tests_sha256": "823a656e8acbff6fabd303eb861bb225d8049ae243b9bad33ffdab2e87020eab",
+      "starter_go_test_exit": 1,
+      "reference_go_test_exit": 0,
+      "original_unchanged": true,
+      "response_observation": {
+        "chat_requests": 1,
+        "upstream_status": 200,
+        "rejected_requests": 0
+      },
+      "elapsed_sec": 19.913,
+      "decision": "exhausted",
+      "reason": "attempt_budget/gate/go-pagination/exit_1",
+      "attempts": 1,
+      "escalations": 0,
+      "accept_sha": null,
+      "receipt": {
+        "version": 1,
+        "decision": "exhausted",
+        "reason": "attempt_budget/gate/go-pagination/exit_1",
+        "base_sha": "e568ed306bf646212251c5ab2199d76f1715a602",
+        "accepted_sha": null,
+        "policy_sha256": "15325bcfd1337713716e955b43f0d3725463865b4d46a188054059bf6d968b2f",
+        "attempts": [
+          {
+            "attempt": 1,
+            "candidate_sha": "c23c54c81e4025dfe51316fec75c6377a31a717d",
+            "executor": {
+              "name": "local-omlx-omo",
+              "result": "pass"
+            },
+            "checks": [
+              {
+                "role": "gate",
+                "name": "one-function-no-imports",
+                "result": "pass"
+              },
+              {
+                "role": "gate",
+                "name": "go-pagination",
+                "result": "exit_1"
+              },
+              {
+                "role": "review",
+                "name": "independent-copy-and-json",
+                "result": "not_run"
+              }
+            ],
+            "rollback_reason": "gate/go-pagination/exit_1",
+            "check_feedback": {
+              "stage": "gate",
+              "check": "go-pagination",
+              "result": "exit_1"
+            },
+            "failure": {
+              "phase": "gate",
+              "code": "exit_1",
+              "check": "go-pagination",
+              "rollback_recorded": true,
+              "next_action": "stopped"
+            }
+          }
+        ],
+        "metering_by_role": {
+          "executor": {
+            "dispatches": 1,
+            "cost_reports": 0,
+            "token_reports": {
+              "input": 1,
+              "output": 1,
+              "cacheRead": 1,
+              "cacheWrite": 1,
+              "total": 1
+            },
+            "cost": null,
+            "usage": {
+              "input": 1478,
+              "output": 106,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 1584
+            }
+          },
+          "review": {
+            "dispatches": 0,
+            "cost_reports": 0,
+            "token_reports": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0
+            },
+            "cost": null,
+            "usage": null
+          }
+        },
+        "unmetered_roles": [
+          "hermes",
+          "background"
+        ]
+      }
+    },
+    {
+      "mode": "structured",
+      "harness_head": "fda4afb3a2ec8e344e52ec5967c22ff9447bff13",
+      "model": "Qwen3.5-9B-4bit",
+      "endpoint": "authenticated local oMLX, through private one-request loopback test adapter",
+      "fixture": "Go pagination, scoped exact replacement, explicit local JSON schema and deterministic sampling",
+      "starter_sha256": "c7af30eeccd19ddbe5b4f67b0be093a7c269908fb56d80e7d03cb87824b6b007",
+      "tests_sha256": "823a656e8acbff6fabd303eb861bb225d8049ae243b9bad33ffdab2e87020eab",
+      "starter_go_test_exit": 1,
+      "reference_go_test_exit": 0,
+      "original_unchanged": true,
+      "response_observation": {
+        "chat_requests": 1,
+        "upstream_status": 200,
+        "rejected_requests": 0
+      },
+      "elapsed_sec": 18.646,
+      "decision": "exhausted",
+      "reason": "attempt_budget/gate/go-pagination/exit_1",
+      "attempts": 1,
+      "escalations": 0,
+      "accept_sha": null,
+      "receipt": {
+        "version": 1,
+        "decision": "exhausted",
+        "reason": "attempt_budget/gate/go-pagination/exit_1",
+        "base_sha": "13cea20b4969ca891b1ec075e2f006b4831c3d90",
+        "accepted_sha": null,
+        "policy_sha256": "19ca95c9792a7d8b136a5f6a1d408b262276cfaaebd3945b376a07ede6f94180",
+        "attempts": [
+          {
+            "attempt": 1,
+            "candidate_sha": "acff15d5521e057c994bcc533fb8f65e456c910a",
+            "executor": {
+              "name": "local-omlx-omo",
+              "result": "pass"
+            },
+            "checks": [
+              {
+                "role": "gate",
+                "name": "one-function-no-imports",
+                "result": "pass"
+              },
+              {
+                "role": "gate",
+                "name": "go-pagination",
+                "result": "exit_1"
+              },
+              {
+                "role": "review",
+                "name": "independent-copy-and-json",
+                "result": "not_run"
+              }
+            ],
+            "rollback_reason": "gate/go-pagination/exit_1",
+            "check_feedback": {
+              "stage": "gate",
+              "check": "go-pagination",
+              "result": "exit_1"
+            },
+            "failure": {
+              "phase": "gate",
+              "code": "exit_1",
+              "check": "go-pagination",
+              "rollback_recorded": true,
+              "next_action": "stopped"
+            }
+          }
+        ],
+        "metering_by_role": {
+          "executor": {
+            "dispatches": 1,
+            "cost_reports": 0,
+            "token_reports": {
+              "input": 1,
+              "output": 1,
+              "cacheRead": 1,
+              "cacheWrite": 1,
+              "total": 1
+            },
+            "cost": null,
+            "usage": {
+              "input": 647,
+              "output": 124,
+              "cacheRead": 832,
+              "cacheWrite": 0,
+              "total": 1603
+            }
+          },
+          "review": {
+            "dispatches": 0,
+            "cost_reports": 0,
+            "token_reports": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0
+            },
+            "cost": null,
+            "usage": null
+          }
+        },
+        "unmetered_roles": [
+          "hermes",
+          "background"
+        ]
+      }
+    },
+    {
+      "mode": "offline_control",
+      "harness_head": "fda4afb3a2ec8e344e52ec5967c22ff9447bff13",
+      "model": "Qwen3.5-9B-4bit",
+      "endpoint": "offline replay, no model request",
+      "fixture": "Go pagination, offline replay of previously validated local proposal",
+      "starter_sha256": "c7af30eeccd19ddbe5b4f67b0be093a7c269908fb56d80e7d03cb87824b6b007",
+      "tests_sha256": "823a656e8acbff6fabd303eb861bb225d8049ae243b9bad33ffdab2e87020eab",
+      "starter_go_test_exit": 1,
+      "reference_go_test_exit": 0,
+      "original_unchanged": true,
+      "response_observation": {
+        "chat_requests": 0,
+        "upstream_status": null,
+        "rejected_requests": 0
+      },
+      "elapsed_sec": 6.457,
+      "decision": "accepted",
+      "reason": "checks_passed",
+      "attempts": 1,
+      "escalations": 0,
+      "accept_sha": "4177a13870717c1311f6b5e825ea81e980a5e194",
+      "receipt": {
+        "version": 1,
+        "decision": "accepted",
+        "reason": "checks_passed",
+        "base_sha": "ac74760ebeb782127d82fc7f58991a57a28104d9",
+        "accepted_sha": "4177a13870717c1311f6b5e825ea81e980a5e194",
+        "policy_sha256": "99e6d70250b762557dbf85bac4fe26243d23f5bc4d9f9c4aee97ed34fa560fd0",
+        "attempts": [
+          {
+            "attempt": 1,
+            "candidate_sha": "4177a13870717c1311f6b5e825ea81e980a5e194",
+            "executor": {
+              "name": "offline-known-good",
+              "result": "pass"
+            },
+            "checks": [
+              {
+                "role": "gate",
+                "name": "one-function-no-imports",
+                "result": "pass"
+              },
+              {
+                "role": "gate",
+                "name": "go-pagination",
+                "result": "pass"
+              },
+              {
+                "role": "review",
+                "name": "independent-copy-and-json",
+                "result": "pass"
+              }
+            ]
+          }
+        ],
+        "metering_by_role": {
+          "executor": {
+            "dispatches": 1,
+            "cost_reports": 0,
+            "token_reports": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0
+            },
+            "cost": null,
+            "usage": null
+          },
+          "review": {
+            "dispatches": 1,
+            "cost_reports": 0,
+            "token_reports": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0
+            },
+            "cost": null,
+            "usage": null
+          }
+        },
+        "unmetered_roles": [
+          "hermes",
+          "background"
+        ]
+      }
+    }
+  ]
+}

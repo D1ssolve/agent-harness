@@ -1,0 +1,336 @@
+{
+  "version": 1,
+  "date": "2026-12-06",
+  "hardware": "MacBook Air M4, 32 GiB",
+  "runtime": "oMLX 0.8.5",
+  "inkling_revision": "5552e32ec7a50fa8e9b0bfe2002aab72f8b78975",
+  "fixtures": "local-inkling-go-fixtures.json",
+  "method": "Synthetic Go; native OmO proposal and controller gates; one local upstream request per case; independent tests withheld from the model.",
+  "caveats": [
+    "HTTP 507 precedes generation and is not a quality failure.",
+    "The installed run is a route regression on the same fixtures, not new quality evidence.",
+    "The documented tests are now public; reserve new private fixtures for future independent evaluation.",
+    "No cloud/hybrid comparison, model review or OS isolation was measured."
+  ],
+  "runs": [
+    {
+      "profile": "temporary-safe",
+      "model": "Qwen3.5-9B-4bit",
+      "harness_sha": "bc3da8efe16512756332719b876de4edf92a24f0",
+      "accepted": 2,
+      "cloud_requests": 0,
+      "total_case_seconds": 78.304,
+      "median_generation_tokens_per_s": 18.34,
+      "cases": [
+        {
+          "task": "bounded-add",
+          "fixture_sha256": "95a0c3a137a84516bbf83c5bbacc6868a6193fe5acd9f5289fa1123f19b2ff84",
+          "http_status": 200,
+          "decision": "accepted",
+          "candidate_sha": "5627197103519e15ba4dd2953e960a56e15ef34f",
+          "accepted_sha": "5627197103519e15ba4dd2953e960a56e15ef34f",
+          "elapsed_s": 23.338,
+          "checks": {
+            "shape": "pass",
+            "behavior": "pass",
+            "independent": "pass"
+          },
+          "prompt_tokens": 1424,
+          "output_tokens": 98,
+          "generation_tokens_per_s": 17.42
+        },
+        {
+          "task": "latest-max",
+          "fixture_sha256": "f0d62237eadb83fa8ef9c71749920efc0cbe2aa898c2d55acc8c9b2b44846df9",
+          "http_status": 200,
+          "decision": "exhausted",
+          "candidate_sha": "cf584a000036ff6e7e4574c08f0cf29a1f96665a",
+          "accepted_sha": null,
+          "elapsed_s": 16.514,
+          "checks": {
+            "shape": "pass",
+            "behavior": "exit_1",
+            "independent": "not_run"
+          },
+          "prompt_tokens": 1434,
+          "output_tokens": 88,
+          "generation_tokens_per_s": 18.07
+        },
+        {
+          "task": "escape-delimiter",
+          "fixture_sha256": "1bf12779637b08f3e8a88d6e1f04b4284eb289571733ec0707b54b3ee1ad03b5",
+          "http_status": 200,
+          "decision": "accepted",
+          "candidate_sha": "e5797bb349bab7264a88cbaa8d694181678dbd7a",
+          "accepted_sha": "e5797bb349bab7264a88cbaa8d694181678dbd7a",
+          "elapsed_s": 21.164,
+          "checks": {
+            "shape": "pass",
+            "behavior": "pass",
+            "independent": "pass"
+          },
+          "prompt_tokens": 1439,
+          "output_tokens": 151,
+          "generation_tokens_per_s": 18.61
+        },
+        {
+          "task": "stable-intersection",
+          "fixture_sha256": "5291d8bb708f7e0502bbe8eb1ab60a70092a33f703fd04adb73cde65dc3325b3",
+          "http_status": 200,
+          "decision": "exhausted",
+          "candidate_sha": "d979758e2a9e01cd5147ce337c581a65f0c2f624",
+          "accepted_sha": null,
+          "elapsed_s": 17.288,
+          "checks": {
+            "shape": "pass",
+            "behavior": "exit_1",
+            "independent": "not_run"
+          },
+          "prompt_tokens": 1408,
+          "output_tokens": 108,
+          "generation_tokens_per_s": 18.73
+        }
+      ],
+      "observed_system_swap_increase_mib": 0.0
+    },
+    {
+      "profile": "temporary-safe",
+      "model": "Inkling-2-Mini-oQ3e-mtp",
+      "harness_sha": "bc3da8efe16512756332719b876de4edf92a24f0",
+      "accepted": 0,
+      "cloud_requests": 0,
+      "total_case_seconds": 29.471,
+      "median_generation_tokens_per_s": null,
+      "cases": [
+        {
+          "task": "bounded-add",
+          "fixture_sha256": "95a0c3a137a84516bbf83c5bbacc6868a6193fe5acd9f5289fa1123f19b2ff84",
+          "http_status": 507,
+          "decision": "exhausted",
+          "candidate_sha": null,
+          "accepted_sha": null,
+          "elapsed_s": 7.227,
+          "checks": {
+            "shape": "not_run",
+            "behavior": "not_run",
+            "independent": "not_run"
+          },
+          "prompt_tokens": null,
+          "output_tokens": null,
+          "generation_tokens_per_s": null
+        },
+        {
+          "task": "latest-max",
+          "fixture_sha256": "f0d62237eadb83fa8ef9c71749920efc0cbe2aa898c2d55acc8c9b2b44846df9",
+          "http_status": 507,
+          "decision": "exhausted",
+          "candidate_sha": null,
+          "accepted_sha": null,
+          "elapsed_s": 7.226,
+          "checks": {
+            "shape": "not_run",
+            "behavior": "not_run",
+            "independent": "not_run"
+          },
+          "prompt_tokens": null,
+          "output_tokens": null,
+          "generation_tokens_per_s": null
+        },
+        {
+          "task": "escape-delimiter",
+          "fixture_sha256": "1bf12779637b08f3e8a88d6e1f04b4284eb289571733ec0707b54b3ee1ad03b5",
+          "http_status": 507,
+          "decision": "exhausted",
+          "candidate_sha": null,
+          "accepted_sha": null,
+          "elapsed_s": 7.447,
+          "checks": {
+            "shape": "not_run",
+            "behavior": "not_run",
+            "independent": "not_run"
+          },
+          "prompt_tokens": null,
+          "output_tokens": null,
+          "generation_tokens_per_s": null
+        },
+        {
+          "task": "stable-intersection",
+          "fixture_sha256": "5291d8bb708f7e0502bbe8eb1ab60a70092a33f703fd04adb73cde65dc3325b3",
+          "http_status": 507,
+          "decision": "exhausted",
+          "candidate_sha": null,
+          "accepted_sha": null,
+          "elapsed_s": 7.571,
+          "checks": {
+            "shape": "not_run",
+            "behavior": "not_run",
+            "independent": "not_run"
+          },
+          "prompt_tokens": null,
+          "output_tokens": null,
+          "generation_tokens_per_s": null
+        }
+      ],
+      "observed_system_swap_increase_mib": 0.0
+    },
+    {
+      "profile": "temporary-balanced",
+      "model": "Inkling-2-Mini-oQ3e-mtp",
+      "harness_sha": "bc3da8efe16512756332719b876de4edf92a24f0",
+      "accepted": 4,
+      "cloud_requests": 0,
+      "total_case_seconds": 79.157,
+      "median_generation_tokens_per_s": 27.46,
+      "cases": [
+        {
+          "task": "bounded-add",
+          "fixture_sha256": "95a0c3a137a84516bbf83c5bbacc6868a6193fe5acd9f5289fa1123f19b2ff84",
+          "http_status": 200,
+          "decision": "accepted",
+          "candidate_sha": "f6b130e69b2ff898fedfe593a512f584574783a2",
+          "accepted_sha": "f6b130e69b2ff898fedfe593a512f584574783a2",
+          "elapsed_s": 28.451,
+          "checks": {
+            "shape": "pass",
+            "behavior": "pass",
+            "independent": "pass"
+          },
+          "prompt_tokens": 1622,
+          "output_tokens": 92,
+          "generation_tokens_per_s": 19.74
+        },
+        {
+          "task": "latest-max",
+          "fixture_sha256": "f0d62237eadb83fa8ef9c71749920efc0cbe2aa898c2d55acc8c9b2b44846df9",
+          "http_status": 200,
+          "decision": "accepted",
+          "candidate_sha": "1c132bc20570a1ffce7223679a2467293ae8aef8",
+          "accepted_sha": "1c132bc20570a1ffce7223679a2467293ae8aef8",
+          "elapsed_s": 17.149,
+          "checks": {
+            "shape": "pass",
+            "behavior": "pass",
+            "independent": "pass"
+          },
+          "prompt_tokens": 1640,
+          "output_tokens": 136,
+          "generation_tokens_per_s": 28.2
+        },
+        {
+          "task": "escape-delimiter",
+          "fixture_sha256": "1bf12779637b08f3e8a88d6e1f04b4284eb289571733ec0707b54b3ee1ad03b5",
+          "http_status": 200,
+          "decision": "accepted",
+          "candidate_sha": "d0f1466e68bb1687c74478369099c2e418918701",
+          "accepted_sha": "d0f1466e68bb1687c74478369099c2e418918701",
+          "elapsed_s": 16.441,
+          "checks": {
+            "shape": "pass",
+            "behavior": "pass",
+            "independent": "pass"
+          },
+          "prompt_tokens": 1652,
+          "output_tokens": 106,
+          "generation_tokens_per_s": 26.72
+        },
+        {
+          "task": "stable-intersection",
+          "fixture_sha256": "5291d8bb708f7e0502bbe8eb1ab60a70092a33f703fd04adb73cde65dc3325b3",
+          "http_status": 200,
+          "decision": "accepted",
+          "candidate_sha": "42ee74d10f48daff82f5a88cddd80b46d71a3216",
+          "accepted_sha": "42ee74d10f48daff82f5a88cddd80b46d71a3216",
+          "elapsed_s": 17.116,
+          "checks": {
+            "shape": "pass",
+            "behavior": "pass",
+            "independent": "pass"
+          },
+          "prompt_tokens": 1633,
+          "output_tokens": 138,
+          "generation_tokens_per_s": 28.78
+        }
+      ],
+      "observed_system_swap_increase_mib": 0.0
+    },
+    {
+      "profile": "installed-balanced",
+      "model": "Inkling-2-Mini-oQ3e-mtp",
+      "harness_sha": "7f36befede77b638108017b63156dec4afe343a6",
+      "accepted": 3,
+      "cloud_requests": 0,
+      "total_case_seconds": 63.112,
+      "median_generation_tokens_per_s": 23.46,
+      "cases": [
+        {
+          "task": "bounded-add",
+          "fixture_sha256": "95a0c3a137a84516bbf83c5bbacc6868a6193fe5acd9f5289fa1123f19b2ff84",
+          "http_status": 200,
+          "decision": "exhausted",
+          "candidate_sha": "7a08579260f3a45865f283f903e6981936eaa367",
+          "accepted_sha": null,
+          "elapsed_s": 16.193,
+          "checks": {
+            "shape": "pass",
+            "behavior": "exit_1",
+            "independent": "not_run"
+          },
+          "prompt_tokens": 1632,
+          "output_tokens": 97,
+          "generation_tokens_per_s": 24.05
+        },
+        {
+          "task": "latest-max",
+          "fixture_sha256": "f0d62237eadb83fa8ef9c71749920efc0cbe2aa898c2d55acc8c9b2b44846df9",
+          "http_status": 200,
+          "decision": "accepted",
+          "candidate_sha": "bf87db7e6ba0177566f6fcdc0ec665810b8487ff",
+          "accepted_sha": "bf87db7e6ba0177566f6fcdc0ec665810b8487ff",
+          "elapsed_s": 18.995,
+          "checks": {
+            "shape": "pass",
+            "behavior": "pass",
+            "independent": "pass"
+          },
+          "prompt_tokens": 1643,
+          "output_tokens": 136,
+          "generation_tokens_per_s": 22.88
+        },
+        {
+          "task": "escape-delimiter",
+          "fixture_sha256": "1bf12779637b08f3e8a88d6e1f04b4284eb289571733ec0707b54b3ee1ad03b5",
+          "http_status": 200,
+          "decision": "accepted",
+          "candidate_sha": "5b4b085f6b160bbe65f4b7b8cc96281a673733ec",
+          "accepted_sha": "5b4b085f6b160bbe65f4b7b8cc96281a673733ec",
+          "elapsed_s": 13.637,
+          "checks": {
+            "shape": "pass",
+            "behavior": "pass",
+            "independent": "pass"
+          },
+          "prompt_tokens": 1654,
+          "output_tokens": 115,
+          "generation_tokens_per_s": 24.14
+        },
+        {
+          "task": "stable-intersection",
+          "fixture_sha256": "5291d8bb708f7e0502bbe8eb1ab60a70092a33f703fd04adb73cde65dc3325b3",
+          "http_status": 200,
+          "decision": "accepted",
+          "candidate_sha": "67f5d4e97561588664b2698c1b4cc190794ddabd",
+          "accepted_sha": "67f5d4e97561588664b2698c1b4cc190794ddabd",
+          "elapsed_s": 14.287,
+          "checks": {
+            "shape": "pass",
+            "behavior": "pass",
+            "independent": "pass"
+          },
+          "prompt_tokens": 1623,
+          "output_tokens": 125,
+          "generation_tokens_per_s": 22.61
+        }
+      ]
+    }
+  ]
+}

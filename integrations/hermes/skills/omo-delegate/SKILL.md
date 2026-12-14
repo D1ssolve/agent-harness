@@ -15,6 +15,13 @@ Send the bounded task and relevant project conventions through omo_engineer. For
 
 Check the project's catalog first. Start a fresh omo_engineer run for each new workflow and keep its run_id. Put the selected mode in the workflow argument. The harness supplies the installed native command as the first prompt. Write the task itself in plain language. Use a compact brief with the intended outcome, relevant project context, allowed scope, acceptance criteria and verification. Preserve user decisions and distinguish known requirements from open questions.
 
+For a registered isolated project, if the MCP task schema supports it, send
+a task object with goal and explicit criteria. Include allowed_paths only
+when the user or task establishes a narrower literal file list. The operator
+profile owns commands and budget; do not try to override them in the task.
+Keep the same request_id for retransmission of an unchanged task; use a new
+one for changed criteria or scope. For project=current, keep task as text.
+
 ### ulw-plan
 
 For a design or implementation plan, start with workflow=ulw-plan and keep_open=true. Give OmO the decision to plan, known constraints, unresolved trade-offs and the intended plan basename. For an isolated job ensure its allowed paths include the plan artifact. Relay compatibility and review questions to the user. Send refinements to the same live planning run. At handoff identify the reported .omo/plans/<name>.md and the outstanding decisions. Finish the planning run through the controller. Treat a reported path as provisional until the artifact is present in the target checkout. Planning alone does not authorize implementation.
