@@ -1,0 +1,78 @@
+{
+  "tested_harness_commit": "09fea64e88379fdd8d02e59db3c9f47c05d3173b",
+  "transport": "installed Hermes MCP SDK, registered direct OmO baseline",
+  "scope": {
+    "external_calls": "approved synthetic Go task and independent no-tool review",
+    "changed_paths": [
+      "calc.go"
+    ]
+  },
+  "run_id": "ebe45a2d-708a-5023-b15d-510fae0f1c7f",
+  "status": "accepted",
+  "reason": "checks_passed",
+  "elapsed_seconds": 19.560832738876343,
+  "receipt": {
+    "version": 1,
+    "decision": "accepted",
+    "reason": "checks_passed",
+    "base_sha": "9dc4beab65cd002430fe62bcc26679e62caaf8e0",
+    "accepted_sha": "acb41a49864983b5c02951cb4770bb4a960351eb",
+    "policy_sha256": "6b45414819e01d3a4a103bd88ea88f1bc42e8ea47db55dbbfa7b8f10ea09b6b3",
+    "attempts": [
+      {
+        "attempt": 1,
+        "candidate_sha": "acb41a49864983b5c02951cb4770bb4a960351eb",
+        "executor": {
+          "name": "omo-native-direct",
+          "result": "pass"
+        },
+        "checks": [
+          {
+            "role": "gate",
+            "name": "arithmetic-form",
+            "result": "pass"
+          },
+          {
+            "role": "gate",
+            "name": "build",
+            "result": "pass"
+          },
+          {
+            "role": "gate",
+            "name": "unit",
+            "result": "pass"
+          },
+          {
+            "role": "gate",
+            "name": "static-analysis",
+            "result": "pass"
+          },
+          {
+            "role": "review",
+            "name": "omo-diff-review",
+            "result": "pass"
+          }
+        ]
+      }
+    ]
+  },
+  "metering": {
+    "dispatches": 2,
+    "cost_reports": 0,
+    "observed_cost": null,
+    "observed_tokens": {
+      "input": 8,
+      "output": 592,
+      "cacheRead": 87941,
+      "cacheWrite": 72165,
+      "total": 160706
+    },
+    "token_reports": {
+      "input": 2,
+      "output": 2,
+      "cacheRead": 2,
+      "cacheWrite": 2,
+      "total": 2
+    }
+  }
+}

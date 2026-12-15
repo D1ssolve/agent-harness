@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "category": "allocation_size_out_of_range",
+  "raw_hidden_test_sent": false,
+  "retry_starts_from_original_bytes": true,
+  "harness_head": "45314a06b32c4334859b5169bf91318cd622d80b",
+  "model": "Qwen3.5-9B-4bit",
+  "endpoint": "authenticated local oMLX, through private at-most-two-request loopback test adapter",
+  "fixture": "Go pagination, at most one bounded retry with an allowlisted allocation failure category",
+  "starter_sha256": "c7af30eeccd19ddbe5b4f67b0be093a7c269908fb56d80e7d03cb87824b6b007",
+  "tests_sha256": "823a656e8acbff6fabd303eb861bb225d8049ae243b9bad33ffdab2e87020eab",
+  "starter_go_test_exit": 1,
+  "reference_go_test_exit": 0,
+  "original_unchanged": true,
+  "response_observation": {
+    "chat_requests": 2,
+    "upstream_status": 200,
+    "rejected_requests": 0,
+    "retry_category_seen": true
+  },
+  "elapsed_sec": 35.494,
+  "decision": "exhausted",
+  "reason": "repeated_failure/gate/go-pagination/exit_41",
+  "attempts": 2,
+  "escalations": 0,
+  "accept_sha": null,
+  "receipt": {
+    "version": 1,
+    "decision": "exhausted",
+    "reason": "repeated_failure/gate/go-pagination/exit_41",
+    "base_sha": "c970ba81571bbfeb6e9ed4278dff4250625195f1",
+    "accepted_sha": null,
+    "policy_sha256": "81c72d26db99ec18bd3b92929fb9402f9e3f1dded5421704acb1aff0ecbf3bb7",
+    "attempts": [
+      {
+        "attempt": 1,
+        "candidate_sha": "9ff77f7f8981ff94df26b8c5ed6898e81acdb572",
+        "executor": {
+          "name": "local-omlx-omo",
+          "result": "pass"
+        },
+        "checks": [
+          {
+            "role": "gate",
+            "name": "one-function-no-imports",
+            "result": "pass"
+          },
+          {
+            "role": "gate",
+            "name": "go-pagination",
+            "result": "exit_41"
+          },
+          {
+            "role": "review",
+            "name": "independent-copy-and-json",
+            "result": "not_run"
+          }
+        ],
+        "rollback_reason": "gate/go-pagination/exit_41",
+        "check_feedback": {
+          "stage": "gate",
+          "check": "go-pagination",
+          "result": "exit_41"
+        },
+        "failure": {
+          "phase": "gate",
+          "code": "exit_41",
+          "check": "go-pagination",
+          "rollback_recorded": true,
+          "next_action": "retry",
+          "next_attempt": 2
+        }
+      },
+      {
+        "attempt": 2,
+        "candidate_sha": "3f7dc1ef4051e362ba66c369083c588bf4d1ead7",
+        "executor": {
+          "name": "local-omlx-omo",
+          "result": "pass"
+        },
+        "checks": [
+          {
+            "role": "gate",
+            "name": "one-function-no-imports",
+            "result": "pass"
+          },
+          {
+            "role": "gate",
+            "name": "go-pagination",
+            "result": "exit_41"
+          },
+          {
+            "role": "review",
+            "name": "independent-copy-and-json",
+            "result": "not_run"
+          }
+        ],
+        "rollback_reason": "gate/go-pagination/exit_41",
+        "check_feedback": {
+          "stage": "gate",
+          "check": "go-pagination",
+          "result": "exit_41"
+        },
+        "failure": {
+          "phase": "gate",
+          "code": "exit_41",
+          "check": "go-pagination",
+          "rollback_recorded": true,
+          "next_action": "stopped"
+        }
+      }
+    ],
+    "metering_by_role": {
+      "executor": {
+        "dispatches": 2,
+        "cost_reports": 0,
+        "token_reports": {
+          "input": 2,
+          "output": 2,
+          "cacheRead": 2,
+          "cacheWrite": 2,
+          "total": 2
+        },
+        "cost": null,
+        "usage": {
+          "input": 1321,
+          "output": 249,
+          "cacheRead": 1664,
+          "cacheWrite": 0,
+          "total": 3234
+        }
+      },
+      "review": {
+        "dispatches": 0,
+        "cost_reports": 0,
+        "token_reports": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "total": 0
+        },
+        "cost": null,
+        "usage": null
+      }
+    },
+    "unmetered_roles": [
+      "hermes",
+      "background"
+    ]
+  }
+}
