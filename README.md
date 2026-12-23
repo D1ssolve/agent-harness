@@ -2,7 +2,7 @@
 
 **A configurable verification harness for AI coding agents.** Define a task, choose an executor and checks, and get a patch tied to evidence or a clear reason it was rejected.
 
-**Current integration:** Hermes Agent as a chat interface and Oh My OpenAgent (OmO) as the native coding executor. A first registered Codex CLI adapter is being validated (mock CLI and controller tests; live-provider proof pending). Direct Claude Code and OpenCode adapters are planned. [Executor and workflow roadmap](docs/project/ROADMAP.md#executor-and-workflow-direction).
+**Current integration:** Hermes Agent as a chat interface and Oh My OpenAgent (OmO) as the native coding executor. A first registered Codex CLI adapter passed mock/controller tests and [one live public wtui task](docs/evaluations/codex-wtui-live.json) with independent Docker verification. Direct Claude Code and OpenCode adapters are planned. [Executor and workflow roadmap](docs/project/ROADMAP.md#executor-and-workflow-direction).
 
 [![CI](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
