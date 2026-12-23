@@ -86,9 +86,6 @@ class _AccountTurn(Native):
             if self.block_mcp:
                 tools = [tool for tool in tools if tool != "tool_search" and not tool.startswith("mcp")]
             args += ["--tools", ",".join(tools), "--permission", "external_directory=deny"]
-            if self.workflow == "direct" and not self.block_mcp:
-                # A bounded edit does not need nested agent loops.
-                args += ["--no-nested-agents"]
             if self.block_mcp:
                 # --approve trusts only the controller-owned overlay; ask() refused every other root config.
                 args += ["--no-context-files", "--no-nested-agents", "--approve"]

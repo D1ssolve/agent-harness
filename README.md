@@ -20,7 +20,7 @@ English · [Русский](README.ru.md) · [Watch demo](#demo) · [Quick start
 
 ![Hermes coordinates, OmO implements, the controller verifies](docs/assets/lean-flow.svg)
 
-Prefer a bounded direct run, retrieve skills only when needed, and reserve additional model review for policy-driven checks. [Workflow and reproducible benchmark](docs/evaluations/lean-workflow.md) · [Pilot results](docs/evaluations/wtui-lean-benchmark.json). The latest cloud comparison is incomplete due to provider rate limiting; no end-to-end cost savings are claimed.
+Prefer a bounded direct run without mandatory delegation; native delegation remains governed by the selected workflow and operator permissions. Retrieve skills only when needed and reserve additional model review for policy-driven checks. [Workflow and reproducible benchmark](docs/evaluations/lean-workflow.md) · [Pilot results](docs/evaluations/wtui-lean-benchmark.json). The latest cloud comparison is incomplete due to provider rate limiting; no end-to-end cost savings are claimed.
 
 ## What you get
 

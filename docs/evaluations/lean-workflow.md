@@ -2,11 +2,11 @@
 
 ![Lean process](../assets/lean-flow.svg)
 
-The default bounded `direct` engineering route disables nested agent loops; `goal` and complex workflows are still available for justified work or explicit operator requests, subject to project policy. Hermes remains the coordinator, not a duplicate engineering planner. A selected worktree reaches `checked` after mandatory checks; registered isolated jobs still use their configured review and acceptance policy. No approval, scope guard, or project isolation is relaxed.
+Prefer the bounded `direct` engineering route without mandatory delegation; native delegation remains governed by the selected workflow and operator tool policy, not an extra blanket prohibition. The `direct` tool allowlist is unchanged; no new execution permissions are granted. `goal` and complex workflows are still available for justified work or explicit operator requests, subject to project policy. Hermes remains the coordinator, not a duplicate engineering planner. A selected worktree reaches `checked` after mandatory checks; registered isolated jobs still use their configured review and acceptance policy. No approval, scope guard, or project isolation is relaxed.
 
 ## Skills and auxiliary work
 
-The coordinator can query SQLite FTS5, then load the particular skill with `skill_view`. The in-memory index uses the existing native catalog. It does not require a vector database or a Docker service. The OmO engineering process has `--no-skills`; direct adds `--no-nested-agents`.
+The coordinator can query SQLite FTS5, then load the particular skill with `skill_view`. The in-memory index uses the existing native catalog. It does not require a vector database or a Docker service. The OmO engineering process has `--no-skills`. Ordinary direct does not add `--no-nested-agents`; the existing restricted `native_block_mcp` baseline and no-tool coordinator/review preserve that restriction.
 
 Newly configured profiles default to no automatic background skill/memory review, retaining memory and explicit review. Existing configured choices are preserved on bootstrap; set `auxiliary.background_review.enabled: false` in your Harness profile to opt out. Treat shared instructions as read-only during tasks and review proposed skill changes before activation; this is a workflow convention, not a filesystem sandbox.
 
@@ -29,7 +29,7 @@ The local auxiliary pilot passed 4/5 short heuristic checks and actual native ti
 
 [Engineering report JSON](wtui-lean-benchmark.json) · [Reproducible script](wtui-lean-benchmark.py) · [Local auxiliary measurements](gemma-auxiliary-pilot.json)
 
-Run the script without `--run-cloud` to calibrate only. For a future approved live comparison, give it the public wtui checkout, verified local Docker socket and pinned Linux Go image. Supply a fresh output path and `--run-cloud` explicitly. The script stops on provider rate limit. It compares a bounded native OmO adapter, the full controller with AI review, and the lean controller with deterministic review; it does not measure full Hermes orchestration or unrestricted OmO fanout. No comparative token savings, speedup, or cost claim is justified when cloud trials do not complete. Test actual nested-agent usage and cumulative input when valid live trials are available.
+Run the script without `--run-cloud` to calibrate only. For a future approved live comparison, give it the public wtui checkout, verified local Docker socket and pinned Linux Go image. Supply a fresh output path and `--run-cloud` explicitly. The script stops on provider rate limit. It compares a bounded native OmO adapter, the full controller with AI review, and the lean controller with deterministic review; all three controlled arms use the existing restricted baseline, with nested agents disabled by that baseline policy. It does not measure full Hermes orchestration, unrestricted OmO fanout, or the effect of allowing nested agents. No comparative token savings, speedup, or cost claim is justified when cloud trials do not complete. Test actual nested-agent usage and cumulative input when valid live trials are available.
 
 The preceding skill-catalog test measured approximately 1,480 → 403 tokens in the **initial skills section only**. That is not an end-to-end cost reduction.
 

@@ -4,7 +4,7 @@
 <text x="70" y="65" font-size="24" fill="#64ebba" font-weight="bold">AGENT HARNESS / LEAN FLOW</text><text x="70" y="110" font-size="37" font-weight="bold">One task, one bounded engineering run.</text>
 <g font-size="20"><rect x="70" y="145" width="400" height="100" rx="15" fill="#1b2430" stroke="#384c60"/><text x="96" y="181" font-weight="bold">1 · User request + scope</text><text x="96" y="213" fill="#aec0ce">Goal · acceptance · allowed files</text>
 <rect x="70" y="285" width="400" height="105" rx="15" fill="#22223c" stroke="#a5a3ff"/><text x="96" y="322" font-weight="bold">2 · Hermes coordinator</text><text x="96" y="354" fill="#c5c6e9">Short brief, route, state</text>
-<rect x="70" y="430" width="400" height="105" rx="15" fill="#22223c" stroke="#a5a3ff"/><text x="96" y="467" font-weight="bold">3 · OmO native direct</text><text x="96" y="499" fill="#c5c6e9">Plan &amp; edit · no nested agents</text>
+<rect x="70" y="430" width="400" height="105" rx="15" fill="#22223c" stroke="#a5a3ff"/><text x="96" y="467" font-weight="bold">3 · OmO native direct</text><text x="96" y="499" fill="#c5c6e9">Plan &amp; edit · delegate if useful</text>
 <rect x="70" y="575" width="400" height="105" rx="15" fill="#172d2b" stroke="#64ebba"/><text x="96" y="612" font-weight="bold">4 · Controller checks</text><text x="96" y="645" fill="#b1d3ca">Build · tests · scope · budget</text>
 <rect x="70" y="720" width="400" height="90" rx="15" fill="#172d2b" stroke="#64ebba"/><text x="96" y="758" font-weight="bold">5 · Result + evidence</text><text x="96" y="788" fill="#b1d3ca">Checked / accepted / rejected</text>
 <path d="M270 245V279 M270 390V424 M270 535V569 M270 680V714" stroke="#64ebba" stroke-width="3" marker-end="url(#g)" fill="none"/>

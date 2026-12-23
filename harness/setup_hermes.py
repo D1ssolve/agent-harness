@@ -141,7 +141,8 @@ def install_skills():
                 "32c9349e3107ab6231af5ad31c8798d80cf4223b1b17e9f841fac907a342a2a0",
                 "fbce2e294635335a2f8d8839851b653fc3d91d6e815cf0fd171d07bc38861bf2",
                 "9e09a50dc9349142e5b4cbf06c834ecac927298d0d172878cbd6c3fcf6891700",
-                "7a76ff7bfa6edbd86941d706c847970079076fda3597c8c188215e29cbf4f1ad"})
+                "7a76ff7bfa6edbd86941d706c847970079076fda3597c8c188215e29cbf4f1ad",
+                "8e19150df15088eb619c80ab233f4fb2696cfc11fb91dd403c4e7c36d657dd30"})
 
 
 def extensions():
