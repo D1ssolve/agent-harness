@@ -25,6 +25,35 @@ def _messages(messages):
     return result
 
 
+# Only rewrite the generated catalog of the pinned Hermes prompt, not user
+# messages or loaded skill bodies. Preserve every other instruction. Unknown
+# prompt formats and turns without search + load + fallback retain the index.
+_SKILLS_INDEX = re.compile(
+    r"(?ms)(^## Skills\n(?:Before replying, scan the skills below\.|Scan the skills below and load one)"
+    r".*?^<available_skills>\n).*?(^</available_skills>)"
+)
+
+
+def _on_demand_skills(messages, functions):
+    if not {"skill_search", "skill_view", "skills_list"} <= functions:
+        return messages
+    for message in messages:
+        if message.get("role") != "system" or not isinstance(message.get("content"), str):
+            continue
+
+        def replace(match):
+            guidance = match[1].replace("Before replying, scan the skills below.",
+                "Before replying, find relevant skills with skill_search.")
+            guidance = guidance.replace("Scan the skills below and load one",
+                "Use skill_search to find candidate skills and load one")
+            return (guidance + "  Use skill_search(query=English task keywords, limit=5) for the shortlist; "
+                    "call skill_view on relevant names. Reformulate or use skills_list if search is unavailable "
+                    "or insufficient. Reconsider skills as the task changes.\n" + match[2])
+
+        message["content"] = _SKILLS_INDEX.sub(replace, message["content"], count=1)
+    return messages
+
+
 def complete(messages, tools=None, **kwargs):
     """Dispatch through the optional Hermes-profile admission limit."""
     from .hermes_budget import HermesBudget
@@ -58,7 +87,7 @@ def _complete(messages, tools=None, *, model="omo-native", tool_choice=None,
     required = isinstance(tool_choice, dict) or tool_choice == "required"
     if required and not functions:
         raise ValueError("Tool choice requires a function")
-    request = {"messages": _messages(messages), "tools": tools if functions else [],
+    request = {"messages": _on_demand_skills(_messages(messages), functions), "tools": tools if functions else [],
                "tool_choice": tool_choice, "response_format": response_format}
     instruction = (
         "Provide the next assistant turn for Hermes, in the user's language. "
@@ -69,7 +98,7 @@ def _complete(messages, tools=None, *, model="omo-native", tool_choice=None,
         "by user intent and project policy. Use direct for small edits, ultrawork for complex implementation, "
         "goal for measurable outcomes needing follow-up. Use ulw-plan for an explicit planning request, "
         "ulw-execute for an approved existing plan, ulw-loop for checkpointed work. Honor installed/enabled "
-        "and explain an unavailable explicit request. Use Hermes skills_list and skill_view for relevant procedures. "
+        "and explain an unavailable explicit request. When offered, use skill_search with English task keywords to shortlist relevant skills, then skill_view; otherwise use skills_list. "
         "Pass intent to omo_workflows and omo_engineer for automatic routing; preserve an explicit mode. "
         "For a multi-turn discussion set keep_open=true. Save run_id and call omo_wait. For kind=question, "
         "show the questions and options through clarify and pass the human reply with omo_answer and its question_id. "

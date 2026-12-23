@@ -50,7 +50,8 @@ def environment():
         "CI": "1",
         "LANG": "en_US.UTF-8",
         **omo_location(),
-        **{key: os.environ[key] for key in ("HARNESS_HERMES_USAGE", "HARNESS_HERMES_TOKEN_BUDGET")
+        "HARNESS_HERMES_USAGE": os.environ.get("HARNESS_HERMES_USAGE", "1"),
+        **{key: os.environ[key] for key in ("HARNESS_HERMES_TOKEN_BUDGET",)
            if key in os.environ},
     }
 
@@ -139,7 +140,8 @@ def install_skills():
                {"3ac6383570976f5d4ef39bbb1c4cc4aad714255a623d8f0ef7417d416da87818",
                 "32c9349e3107ab6231af5ad31c8798d80cf4223b1b17e9f841fac907a342a2a0",
                 "fbce2e294635335a2f8d8839851b653fc3d91d6e815cf0fd171d07bc38861bf2",
-                "9e09a50dc9349142e5b4cbf06c834ecac927298d0d172878cbd6c3fcf6891700"})
+                "9e09a50dc9349142e5b4cbf06c834ecac927298d0d172878cbd6c3fcf6891700",
+                "7a76ff7bfa6edbd86941d706c847970079076fda3597c8c188215e29cbf4f1ad"})
 
 
 def extensions():
@@ -230,7 +232,7 @@ def configure(*, use_omo=False):
             for key in ("base_url", "api_key", "api_mode"):
                 settings_slot.pop(key, None)
             settings_slot.update(provider="omo-native", model="omo-native", fallback_chain=[])
-        auxiliary["background_review"].setdefault("enabled", True)
+        auxiliary["background_review"].setdefault("enabled", False)
     payload = (json.dumps(settings, indent=2) + "\n").encode()
     if payload == existing:
         return

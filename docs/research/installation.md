@@ -39,3 +39,11 @@ python3 -I harness/setup_hermes.py cli mcp test engineering
 ## Установка пользователем на этом Mac
 
 Штатная установка соответствует закреплённому SHA. После configure используются команды version и cli. В этом режиме обёртка берёт интерпретатор из facts.json текущего поколения пользовательской установки и команду запуска из --print-runtime-command. HERMES_INSTALL_STATE_DIR отделяет локальное состояние PM от установки. Проверены version, mcp test engineering и Kanban. [Результаты проверки](../evaluations/integration.md)
+
+## Skill retrieval без отдельного сервиса
+
+Обновите профиль через `python3 harness/setup_hermes.py refresh-omo` и начните новый чат Hermes. В существующем toolset `skills` появится `skill_search(query, limit=5)`. SQLite FTS5 работает в памяти процесса Hermes; внешний сервер, модель, векторная БД, контейнер и отдельные зависимости не требуются. Поиск наследует текущий разрешённый каталог Hermes, учитывая отключённые и перекрытые навыки; индексируются только имена и описания. Предпочтительны английские ключевые слова по операции и технологии; затем агент вызывает `skill_view` по подходящему имени. При отсутствии FTS5 используется обычный `skills_list`. Контейнеры задач остаются изолированными: весь общий каталог не монтируется внутрь контейнера. В маршруте `omo-native`, когда доступны `skill_search`, `skills_list` и `skill_view`, в провайдер передаётся инструкция поиска вместо стандартного списка навыков закреплённой версии Hermes. Остальные инструкции сохраняются. При неизвестном формате промпта, недоступном поиске или на другом провайдере штатный индекс остаётся; отдельных прав на инструменты поиск не выдаёт.
+
+### Lean profile defaults
+
+The launcher keeps a local, pseudonymous usage ledger by default; set `HARNESS_HERMES_USAGE=0` to disable it. New OmO profiles default to `auxiliary.background_review.enabled: false`; explicitly configured existing choices are preserved. The bounded direct workflow disables nested agents. An optional local title-generation provider can be configured through Hermes' existing auxiliary settings; see [pilot and configuration](../evaluations/lean-workflow.md). Refresh uses `refresh-omo`; `connect-omo` resets the auxiliary provider selection.

@@ -1,0 +1,146 @@
+{
+  "model": "Jundot/gemma-4-E4B-it-oQ4e-mtp",
+  "host": "MacBook Air M4, 32 GB",
+  "trial_count": 5,
+  "passed": 4,
+  "limits": "temperature=0; max_tokens=160; local API; 1 observation per case; short format/keyword heuristic checks, not general accuracy",
+  "cases": [
+    {
+      "case": "title",
+      "passed": true,
+      "seconds": 8.03,
+      "usage": {
+        "prompt_tokens": 39,
+        "completion_tokens": 13,
+        "total_tokens": 52,
+        "input_tokens": 39,
+        "output_tokens": 13,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "model_load_duration": 6.48,
+        "time_to_first_token": 0.68,
+        "total_time": 1.53,
+        "prompt_eval_duration": 0.68,
+        "generation_duration": 0.85,
+        "prompt_tokens_per_second": 57.65,
+        "generation_tokens_per_second": 15.31
+      },
+      "finish": "stop",
+      "result": "Distinguish Invalid UTF-8 from U+FFFD in Diagnostics"
+    },
+    {
+      "case": "route",
+      "passed": true,
+      "seconds": 0.23,
+      "usage": {
+        "prompt_tokens": 33,
+        "completion_tokens": 1,
+        "total_tokens": 34,
+        "input_tokens": 33,
+        "output_tokens": 1,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "time_to_first_token": 0.18,
+        "total_time": 0.23,
+        "prompt_eval_duration": 0.18,
+        "generation_duration": 0.05,
+        "prompt_tokens_per_second": 184.27,
+        "generation_tokens_per_second": 20.96
+      },
+      "finish": "stop",
+      "result": "DIRECT"
+    },
+    {
+      "case": "complex_route",
+      "passed": true,
+      "seconds": 0.32,
+      "usage": {
+        "prompt_tokens": 29,
+        "completion_tokens": 2,
+        "total_tokens": 31,
+        "input_tokens": 29,
+        "output_tokens": 2,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "time_to_first_token": 0.19,
+        "total_time": 0.31,
+        "prompt_eval_duration": 0.19,
+        "generation_duration": 0.12,
+        "prompt_tokens_per_second": 154.45,
+        "generation_tokens_per_second": 16.01
+      },
+      "finish": "stop",
+      "result": "COMPLEX"
+    },
+    {
+      "case": "query_rewrite",
+      "passed": false,
+      "seconds": 1.43,
+      "usage": {
+        "prompt_tokens": 44,
+        "completion_tokens": 40,
+        "total_tokens": 84,
+        "input_tokens": 44,
+        "output_tokens": 40,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "time_to_first_token": 0.23,
+        "total_time": 1.43,
+        "prompt_eval_duration": 0.23,
+        "generation_duration": 1.2,
+        "prompt_tokens_per_second": 194.03,
+        "generation_tokens_per_second": 33.32
+      },
+      "finish": "stop",
+      "result": "Go UTF-8 correction diagnostics\nGo UTF-8 regression testing\nFixing incorrect UTF-8 Go\nGo encoding issues debugging\nGo UTF-8 validation procedures\nGo diagnostics UTF-8 errors"
+    },
+    {
+      "case": "summary",
+      "passed": true,
+      "seconds": 1.7,
+      "usage": {
+        "prompt_tokens": 225,
+        "completion_tokens": 45,
+        "total_tokens": 270,
+        "input_tokens": 225,
+        "output_tokens": 45,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "time_to_first_token": 0.5,
+        "total_time": 1.69,
+        "prompt_eval_duration": 0.5,
+        "generation_duration": 1.19,
+        "prompt_tokens_per_second": 449.47,
+        "generation_tokens_per_second": 37.73
+      },
+      "finish": "stop",
+      "result": "The `InertText` function sanitizes input by replacing non-printable or control/format characters with '?' and truncates the resulting string to a maximum length specified by `max`, appending \"…\" if truncation occurs."
+    }
+  ],
+  "hermes_title_probe": {
+    "status": "passed",
+    "title": "Distinguish utf-8 bytes in wtui diagnostics",
+    "scope": "isolated temporary Hermes profile with both main and auxiliary pointed at local oMLX; exact runtime generate_title"
+  },
+  "notes": "Cold title includes 6.48s model load; warm wall time 0.23–1.70s. Failed strict query rewrite: multiple lines and too many keywords. Do not infer compression or agent-routing reliability. Current private profile uses Gemma only for title generation."
+}

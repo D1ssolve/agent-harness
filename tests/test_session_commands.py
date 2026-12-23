@@ -19,7 +19,10 @@ spec.loader.exec_module(commands)
 
 class Ctx:
     def __init__(self):
-        self.hooks, self.commands = {}, {}
+        self.hooks, self.commands, self.tools = {}, {}, {}
+
+    def register_tool(self, **kwargs):
+        self.tools[kwargs['name']] = kwargs
 
     def register_hook(self, name, callback):
         self.hooks[name] = callback
@@ -40,6 +43,63 @@ def section(text, role):
     start = next(i for i, l in enumerate(lines) if l.startswith(commands.ROLES[role] + ":"))
     numbers = lambda l: [int(n) for n in re.findall(r"\d+", l)]
     return numbers(lines[start]), {l.split(":")[0].strip(): numbers(l) for l in lines[start+1:start+4]}
+
+
+
+class SkillSearchTests(unittest.TestCase):
+    def test_rank_metadata_and_limit(self):
+        rows = [("run-tests", "Run existing dotnet tests with filters"),
+                ("optimizing-ef-core-queries", "Diagnose slow EF Core queries and N+1 generated SQL"),
+                ("code-testing-agent", "Generate unit tests for code coverage")]
+        found = commands.rank_skill_metadata("EF Core slow queries N+1", rows, 1)
+        self.assertEqual([r["name"] for r in found], ["optimizing-ef-core-queries"])
+        self.assertEqual(commands.rank_skill_metadata("unmatched-xyz", rows), [])
+        self.assertIsInstance(commands.rank_skill_metadata('"; DROP TABLE skills; --', rows), list)
+        for query, limit in [("", 5), ("x" * 513, 5), ("SQL", 0), ("SQL", True), ("SQL", 9)]:
+            with self.subTest(query=query[:15], limit=limit), self.assertRaises(ValueError):
+                commands.rank_skill_metadata(query, rows, limit)
+
+    def test_native_catalog_resolution_and_description_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "skills"
+            root.mkdir()
+            public = root / "public"
+            public.mkdir()
+            file = public / "SKILL.md"
+            file.write_text("---\nname: public\ndescription: unique search phrase\n---\nprivate-body")
+            outside = Path(tmp) / "outside"
+            outside.mkdir()
+            escape = outside / "SKILL.md"
+            escape.write_text("---\nname: outside\ndescription: leak\n---\nsecret")
+            rows = [
+                {"load_name": "public", "path": file, "root": root, "description": "clipped"},
+                {"load_name": None, "path": file, "root": root},
+                {"load_name": "outside", "path": escape, "root": root},
+            ]
+            fake_tools = SimpleNamespace(_skill_catalog=lambda: rows)
+            fake_utils = SimpleNamespace(parse_frontmatter=lambda text: (
+                {"description": text.split("description: ", 1)[1].splitlines()[0]}, "ignored"))
+            with patch.dict(sys.modules, {"tools.skills_tool": fake_tools, "agent.skill_utils": fake_utils}):
+                metadata = commands.skill_metadata()
+                self.assertEqual(metadata, [("public", "unique search phrase")])
+                result = commands.handle_skill_search({"query": "unique"})
+                self.assertIn("public", result)
+                self.assertNotIn("private-body", result)
+                self.assertNotIn("outside", result)
+
+    def test_tool_registered_in_existing_skills_toolset(self):
+        ctx = registered(enabled=False)
+        tool = ctx.tools["skill_search"]
+        self.assertEqual(tool["toolset"], "skills")
+        self.assertIs(tool["handler"], commands.handle_skill_search)
+        self.assertEqual(tool["schema"]["parameters"]["additionalProperties"], False)
+
+    def test_fts_unavailable_falls_back(self):
+        with patch.object(commands, "skill_metadata", return_value=[]), \
+                patch.object(commands.sqlite3, "connect", side_effect=commands.sqlite3.OperationalError("private path")):
+            result = commands.handle_skill_search({"query": "find skill"})
+            self.assertIn("skills_list", result)
+            self.assertNotIn("private path", result)
 
 
 class SessionCommandTests(unittest.TestCase):
