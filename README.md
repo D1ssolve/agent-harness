@@ -1,6 +1,8 @@
 # agent-harness
 
-**An AI coding-agent harness for Hermes Agent and Oh My OpenAgent (OmO).** Ask for a change in chat. Get a patch tied to build, test, and review results, or a clear reason it was rejected.
+**A configurable verification harness for AI coding agents.** Define a task, choose an executor and checks, and get a patch tied to evidence or a clear reason it was rejected.
+
+**Current integration:** Hermes Agent as a chat interface and Oh My OpenAgent (OmO) as the native coding executor. Direct Claude Code, Codex CLI, and OpenCode adapters are planned, not available yet. [Executor and workflow roadmap](docs/project/ROADMAP.md#executor-and-workflow-direction).
 
 [![CI](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)

@@ -1,6 +1,8 @@
 # agent-harness
 
-**Agent-harness для проверки правок AI-агентов в Hermes Agent и Oh My OpenAgent (OmO).** Поставь задачу в чате и получи правку со сборкой, тестами и ревью либо причину, почему её не приняли.
+**Настраиваемый harness для проверки правок AI-агентов.** Задай цель, выбери исполнителя и проверки, получи правку с доказательствами либо причину отказа.
+
+**Текущая интеграция:** чат Hermes Agent и нативный исполнитель Oh My OpenAgent (OmO). Прямые адаптеры Claude Code, Codex CLI и OpenCode запланированы, но пока не реализованы. [Развитие исполнителей и workflow](docs/project/ROADMAP.md#executor-and-workflow-direction).
 
 [![CI](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
