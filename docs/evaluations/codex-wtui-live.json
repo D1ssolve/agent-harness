@@ -1,0 +1,105 @@
+{
+  "revision": "8878cf5f1a851885bd29020b1580a051ae0b5e8e",
+  "scope": "public internal/ai/text.go and text_test.go only",
+  "calibration": {
+    "existing": true,
+    "base_rejected": true,
+    "reference_passed": true
+  },
+  "adapter": "codex-cli",
+  "requested_model": "gpt-6.3-astra",
+  "model_route_verified": false,
+  "cli_version": "0.179.0",
+  "status": "accepted",
+  "reason": "checks_passed",
+  "attempts": 1,
+  "total_seconds": 26.125,
+  "metering": {
+    "dispatches": 2,
+    "cost_reports": 0,
+    "observed_cost": null,
+    "observed_tokens": {
+      "input": 66825,
+      "output": 410,
+      "cacheRead": 62180,
+      "cacheWrite": 0,
+      "total": 67235
+    },
+    "token_reports": {
+      "input": 1,
+      "output": 1,
+      "cacheRead": 1,
+      "cacheWrite": 1,
+      "total": 1
+    }
+  },
+  "events": [
+    {
+      "stage": "queued"
+    },
+    {
+      "stage": "allocate"
+    },
+    {
+      "stage": "executor",
+      "name": "codex-cli-direct"
+    },
+    {
+      "stage": "executor_result",
+      "name": "codex-cli-direct",
+      "result": "pass",
+      "elapsed_seconds": 20.802,
+      "metrics": {
+        "tokens": {
+          "input": 66825,
+          "output": 410,
+          "cacheRead": 62180,
+          "cacheWrite": 0,
+          "total": 67235
+        }
+      }
+    },
+    {
+      "stage": "candidate"
+    },
+    {
+      "stage": "allocate"
+    },
+    {
+      "stage": "gate",
+      "name": "docker-behavior"
+    },
+    {
+      "stage": "gate_result",
+      "name": "docker-behavior",
+      "result": "pass",
+      "elapsed_seconds": 4.222,
+      "metrics": null
+    },
+    {
+      "stage": "allocate"
+    },
+    {
+      "stage": "review",
+      "name": "deterministic-diff"
+    },
+    {
+      "stage": "review_result",
+      "name": "deterministic-diff",
+      "result": "pass",
+      "elapsed_seconds": 0.108,
+      "metrics": null
+    },
+    {
+      "stage": "allocate"
+    },
+    {
+      "stage": "accepted"
+    }
+  ],
+  "original_unchanged": true,
+  "accepted_commit": "71b118e9b8aac811e17282681d26275240bb4564",
+  "accepted_commit_note": "Ephemeral candidate commit from disposable snapshot; not pushed or retained. Public source revision is separately identified.",
+  "comparison": "Single live Codex run, not parity or cost comparison: previous cloud OmO trials did not complete.",
+  "agent_isolation": "Native Codex workspace-write sandbox; independent test gate runs in a no-network Docker container."
+}

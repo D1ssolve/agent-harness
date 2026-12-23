@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from harness.controller.loop import (REVIEW_DIFF_BYTES, check_feedback, native_diagnostic, proposal_replacements,
                                      review_detail, review_location)
 from harness.omo.omo_chat import OmoChatError, ask
+from harness.executors.contract import write_metrics
 
 
 def _git(*args):
@@ -159,8 +160,7 @@ def run(spec, folder=None):
     except (ValueError, OSError, subprocess.SubprocessError):
         return 28
     finally:
-        if os.environ.get("HARNESS_METRICS_FILE"):
-            Path(os.environ["HARNESS_METRICS_FILE"]).write_text(json.dumps(metrics))
+        write_metrics(metrics)
     return 0
 
 

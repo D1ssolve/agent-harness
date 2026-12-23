@@ -17,6 +17,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from harness.controller import live_worktree, loop
+from harness.executors import profiles
 from harness.omo import dialogue, execution_plan, workflows
 from harness.omo.native import Native
 from harness.workspace import authorized, binding, scope_dir, session_binding
@@ -73,6 +74,7 @@ def read_job(control, name, selected=None):
     if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
         raise ValueError("invalid job name")
     data = json.loads((control / "jobs" / (name + ".json")).read_text())
+    data = profiles.normalize_job(data, control / "executor-profile.json")
     if not Path(data["repo"]).is_absolute():
         raise ValueError("absolute repo required")
     loop._validate(policy(data))
@@ -131,6 +133,11 @@ def summary(folder, *, include_pending=False):
             result["keep_open"] = task["keep_open"]
             if task.get("auto_intent"):
                 result.update(intent=task["auto_intent"], preferred_workflow=task["requested_workflow"])
+    executor = folder / "executor-profile.json"
+    if executor.exists():
+        configured = json.loads(executor.read_text())["executor"]
+        result["executor"] = configured["kind"]
+        result["requested_model"] = configured["model"]
     if include_pending:
         result["pending"] = slots
     return {k: v for k, v in result.items() if k not in {"events", "allocated", "policy", "repo"}}
@@ -205,6 +212,8 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
               selected=None, contract=None, auto=False):
     interactive = task is not None
     data = read_job(control, args["job"], selected)
+    if "executor" in data and interactive:
+        raise ValueError("executor_registered_direct_only")
     baseline = data.get("native_baseline_task")
     native_attempts = data.get("native_baseline_attempts", 1)
     if type(native_attempts) is not int or not 1 <= native_attempts <= 3:
@@ -325,6 +334,10 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
                 # Never replay an interactive or existing-worktree workflow.
                 retry_baseline = baseline is not None and not interactive and "worktree_binding" not in data
                 data["max_attempts"] = native_attempts if retry_baseline else 1
+            if "executor" in data:
+                snapshot = staged / "executor-profile.json"
+                snapshot.write_text(json.dumps({"executor": data["executor"], "allowed_paths": data["allowed_paths"]}))
+                data["routes"] = [profiles.route(data["executor"], folder / snapshot.name)]
             commands = list(data["routes"])
             if "reviewer" in data:
                 commands.append(data["reviewer"])
@@ -341,6 +354,8 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
 
 
 def workflow_catalog(control, project):
+    if "executor" in project:
+        raise ValueError("executor_registered_direct_only")
     with tempfile.TemporaryDirectory(dir=control) as tmp, Native(Path(tmp), binary=os.environ.get("HARNESS_OMO_BIN")) as rpc:
         commands = rpc.command("get_commands")["commands"]
     catalog = []
