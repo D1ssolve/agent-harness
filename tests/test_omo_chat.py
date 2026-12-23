@@ -193,6 +193,13 @@ class OmoChatTests(unittest.TestCase):
                 else:
                     self.assertEqual(self.query(case, True, workflow=workflow), "READY")
 
+    def test_direct_and_goal_preserve_native_delegation_policy(self):
+        for workflow in ("direct", "goal"):
+            with self.subTest(workflow=workflow):
+                (self.home / "trace").unlink(missing_ok=True)
+                self.assertEqual(self.query("ok", True, workflow=workflow), "READY")
+                self.assertNotIn("--no-nested-agents", self.trace()[0]["argv"])
+
     def test_recipes_send_native_command_on_first_prompt(self):
         plans = self.repo / ".omo/plans"
         plans.mkdir(parents=True)

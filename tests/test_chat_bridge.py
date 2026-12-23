@@ -44,6 +44,32 @@ class ChatBridgeTests(unittest.TestCase):
         self.assertEqual(reply["choices"][0]["message"]["content"], answer)
         self.assertNotIn("usage", reply)
 
+    def test_only_native_index_is_replaced_when_search_and_fallback_are_offered(self):
+        system = ("Keep this project rule.\n## Skills\nBefore replying, scan the skills below. "
+                  "If a skill matches, load it.\n<available_skills>\n- example: private description\n"
+                  "</available_skills>\n\nOnly proceed without loading a skill if genuinely none are relevant to the task."
+                  "\nKeep this safety rule.")
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": system}]
+        tools = [{"type": "function", "function": {"name": name}} for name in
+                 ("skill_search", "skill_view", "skills_list")]
+        def answer(prompt, **kwargs):
+            request = json.loads(prompt.split("\nHERMES_REQUEST\n")[1])
+            received = request["messages"][0]["content"]
+            self.assertIn("Use skill_search(", received)
+            self.assertNotIn("private description", received)
+            self.assertIn("Keep this safety rule.", received)
+            self.assertIn("Only proceed without loading", received)
+            self.assertEqual(request["messages"][1]["content"], system)
+            return '{"type":"message","content":"ok"}'
+        with patch.object(chat_bridge.omo_chat, "ask", side_effect=answer):
+            chat_bridge.complete(messages, tools)
+        self.assertEqual(messages[0]["content"], system)
+        for names in ({"skill_view", "skills_list"}, {"skill_search", "skill_view"}, set()):
+            self.assertEqual(chat_bridge._on_demand_skills([dict(messages[0])], names), [messages[0]])
+        unknown = [{"role": "system", "content": "<available_skills>custom operator instructions</available_skills>"}]
+        self.assertEqual(chat_bridge._on_demand_skills(unknown, {"skill_search", "skill_view", "skills_list"}),
+                         [{"role": "system", "content": "<available_skills>custom operator instructions</available_skills>"}])
+
     def test_rejects_images_before_dispatch(self):
         with patch.object(chat_bridge.omo_chat, "ask") as ask, self.assertRaisesRegex(ValueError, "text"):
             chat_bridge.complete([{"content": [{"type": "image_url"}]}])

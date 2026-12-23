@@ -69,6 +69,14 @@ class HermesBudgetTests(unittest.TestCase):
         self.assertEqual(len(self.prompts()), 2)
         self.assertEqual(list(self.profile.iterdir()), [])
 
+    def test_launcher_usage_defaults_on_and_honors_opt_out(self):
+        from harness.setup_hermes import environment
+        with patch.dict(os.environ):
+            os.environ.pop("HARNESS_HERMES_USAGE", None)
+            self.assertEqual(environment()["HARNESS_HERMES_USAGE"], "1")
+            os.environ["HARNESS_HERMES_USAGE"] = "0"
+            self.assertEqual(environment()["HARNESS_HERMES_USAGE"], "0")
+
     def test_launcher_propagates_only_explicit_meter_controls(self):
         from harness.setup_hermes import environment
         with patch.dict(os.environ, HARNESS_HERMES_USAGE="1", HARNESS_UNRELATED_SECRET="sensitive"):

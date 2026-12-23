@@ -193,7 +193,8 @@ class UsageReportTests(unittest.TestCase):
         params = {"origin":"background_review"}
         provenance = SimpleNamespace(get_current_write_origin=lambda: params["origin"])
         hooks = {}
-        ctx = SimpleNamespace(register_hook=lambda k,f:hooks.update({k:f}), register_command=lambda *a,**kw:None)
+        ctx = SimpleNamespace(register_hook=lambda k,f:hooks.update({k:f}), register_command=lambda *a,**kw:None,
+                              register_tool=lambda **kw:None)
         home = self.root
         run_id = str(uuid.uuid4())
         ids = dict(session_id="h",turn_id="review-turn",api_request_id="review-request")

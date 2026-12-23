@@ -1,7 +1,7 @@
 [project]
 name = "agent-harness"
 version = "0.1.0"
-description = "Hermes chat over OmO with an external verification controller for engineering runs"
+description = "Configurable verification harness for AI coding agents"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE"]

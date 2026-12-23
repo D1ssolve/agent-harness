@@ -1,0 +1,91 @@
+{
+  "revision": "8878cf5f1a851885bd29020b1580a051ae0b5e8e",
+  "scope": "public internal/ai/text.go and text_test.go, isolated slice",
+  "calibration": {
+    "existing": true,
+    "base_rejected": true,
+    "reference_passed": true
+  },
+  "image": "sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe",
+  "task": "Update InertText in text.go so each malformed UTF-8 byte is rendered as '?' while a genuinely encoded U+FFFD replacement character remains unchanged. Keep the function signature and existing sanitization, rune limit and ellipsis behavior. Only edit text.go; do not change tests.",
+  "trials": [
+    {
+      "mode": "bounded_omo",
+      "status": "error",
+      "code": "provider_rate_limit",
+      "prompt_attempted": true,
+      "route": {
+        "provider": "anthropic-subscription",
+        "model": "claude-opus-5-5"
+      }
+    },
+    {
+      "mode": "full_controller",
+      "status": "exhausted",
+      "reason": "attempt_budget/exit_21",
+      "total_seconds": 1.617,
+      "attempts": 1,
+      "metering": {
+        "dispatches": 1,
+        "cost_reports": 0,
+        "observed_cost": null,
+        "observed_tokens": {},
+        "token_reports": {}
+      },
+      "events": [
+        {
+          "name": "omo-native-direct",
+          "result": "exit_21",
+          "elapsed_seconds": 1.514,
+          "metrics": {
+            "native_diagnostic": {
+              "code": "provider_rate_limit",
+              "prompt_attempted": true
+            },
+            "route": {
+              "provider": "anthropic-subscription",
+              "model": "claude-opus-5-5"
+            }
+          }
+        }
+      ],
+      "accepted_commit": null
+    },
+    {
+      "mode": "lean_controller",
+      "status": "error",
+      "code": "ValueError",
+      "reason": "invalid deterministic reviewer executable path; rejected during policy validation before dispatch; fixture corrected afterwards"
+    }
+  ],
+  "local_proposal": {
+    "mode": "gemma_local_proposal",
+    "revision": "8878cf5f1a851885bd29020b1580a051ae0b5e8e",
+    "model_seconds": 11.34,
+    "usage": {
+      "prompt_tokens": 288,
+      "completion_tokens": 578,
+      "total_tokens": 866,
+      "input_tokens": 288,
+      "output_tokens": 578,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 0
+      },
+      "time_to_first_token": 0.56,
+      "total_time": 11.32,
+      "prompt_eval_duration": 0.56,
+      "generation_duration": 10.76,
+      "prompt_tokens_per_second": 513.49,
+      "generation_tokens_per_second": 53.72
+    },
+    "finish": "stop",
+    "status": "failed_gate",
+    "total_seconds": 15.308
+  },
+  "comparison_status": "blocked_provider_rate_limit",
+  "cloud_cost": null,
+  "notes": "No comparative token/time or quality conclusion. The lean cloud run did not dispatch. The local proposal did not meet acceptance; the combined scope/behavior gate does not distinguish the cause. The existing wtui checkout was never modified."
+}

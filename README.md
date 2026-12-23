@@ -1,6 +1,8 @@
 # agent-harness
 
-**An AI coding-agent harness for Hermes Agent and Oh My OpenAgent (OmO).** Ask for a change in chat. Get a patch tied to build, test, and review results, or a clear reason it was rejected.
+**A configurable verification harness for AI coding agents.** Define a task, choose an executor and checks, and get a patch tied to evidence or a clear reason it was rejected.
+
+**Current integration:** Hermes Agent as a chat interface and Oh My OpenAgent (OmO) as the native coding executor. Direct Claude Code, Codex CLI, and OpenCode adapters are planned, not available yet. [Executor and workflow roadmap](docs/project/ROADMAP.md#executor-and-workflow-direction).
 
 [![CI](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -13,6 +15,14 @@ English · [Русский](README.ru.md) · [Watch demo](#demo) · [Quick start
 [![Watch the 40-second agent-harness walkthrough: Hermes request, Docker verification, and accepted commit](docs/assets/agent-harness-demo-cover.jpg)](docs/assets/agent-harness-demo-ru.mp4?raw=true)
 
 [Watch the 40-second walkthrough (Russian captions, MP4)](docs/assets/agent-harness-demo-ru.mp4?raw=true) · [Read the live cloud + Docker verification report](https://github.com/D1ssolve/agent-harness/blob/4bf7b30a99b8fc561b2092f17a9c78944e7ff352/docs/evaluations/cloud-docker-mvp.md)
+
+## Lean workflow
+
+[![Watch the lean engineering flow and the measured wtui pilot](docs/assets/agent-harness-lean-flow-cover.jpg)](docs/assets/agent-harness-lean-flow.mp4?raw=true)
+
+![Hermes coordinates, OmO implements, the controller verifies](docs/assets/lean-flow.svg)
+
+Prefer a bounded direct run without mandatory delegation; native delegation remains governed by the selected workflow and operator permissions. Retrieve skills only when needed and reserve additional model review for policy-driven checks. [Workflow and reproducible benchmark](docs/evaluations/lean-workflow.md) · [Pilot results](docs/evaluations/wtui-lean-benchmark.json). The latest cloud comparison is incomplete due to provider rate limiting; no end-to-end cost savings are claimed.
 
 ## What you get
 
@@ -58,7 +68,7 @@ python3 -I harness/setup_hermes.py connect-omo   # private Hermes profile in .ru
 1. Tell the chat: "Remember a rule for my Go projects: report the test command and its result."
 2. Open a new session with `/new` and ask "What do I want to see in Go reports?" Hermes injects the saved memory (`.runtime/hermes-home/memories/MEMORY.md`).
 3. For an engineering task: "Hand OmO a task in project omo-demo. Fix Sum in calc.go, keep the signature, wait for the checks and report the result." Success is status `accepted` plus the candidate SHA.
-4. Memory and skills belong to this project's profile. Ask Hermes to remember a rule or turn a repeatable procedure into a skill; the built-in background review runs automatically, and `/refine` reviews the current conversation on request.
+4. Memory and skills belong to this project's profile. Ask Hermes to remember a rule or turn a repeatable procedure into a skill; automatic background review is off by default in new lean profiles (existing operator choices remain), and `/refine` reviews the current conversation on request.
 
 OmO receives the dialogue with Hermes' system context, saved memory, tool descriptions and tool results. With a cloud model in OmO, that context goes to its provider; limits and cost belong to your OmO account.
 
