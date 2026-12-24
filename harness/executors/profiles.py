@@ -4,7 +4,9 @@ from pathlib import Path
 import re
 import sys
 
-ADAPTERS = {"codex-cli": Path(__file__).resolve().with_name("codex_task.py")}
+ADAPTERS = {"codex-cli": Path(__file__).resolve().with_name("codex_task.py"),
+            "claude-cli": Path(__file__).resolve().with_name("external_task.py"),
+            "opencode-cli": Path(__file__).resolve().with_name("external_task.py")}
 KEYS = {"kind", "binary", "home", "model", "task", "allow_cloud_context"}
 
 
