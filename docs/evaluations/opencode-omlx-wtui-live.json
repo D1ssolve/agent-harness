@@ -1,0 +1,89 @@
+{
+  "revision": "8878cf5f1a851885bd29020b1580a051ae0b5e8e",
+  "scope": "public internal/ai/text.go and text_test.go only",
+  "calibration": {
+    "existing": true,
+    "base_rejected": true,
+    "reference_passed": true
+  },
+  "adapter": "opencode-cli",
+  "requested_model": "omlx/gemma-4-E4B-it-oQ4e-mtp",
+  "provider": "local loopback oMLX",
+  "cloud_model_allowed": false,
+  "cli_version": "2.6.6",
+  "status": "exhausted",
+  "reason": "attempt_budget/gate/docker-behavior/exit_1",
+  "attempts": 1,
+  "total_seconds": 58.209,
+  "metering": {
+    "dispatches": 1,
+    "cost_reports": 0,
+    "observed_cost": null,
+    "observed_tokens": {
+      "input": 2929,
+      "output": 296,
+      "cacheRead": 4120,
+      "cacheWrite": 0
+    },
+    "token_reports": {
+      "input": 1,
+      "output": 1,
+      "cacheRead": 1,
+      "cacheWrite": 1
+    }
+  },
+  "events": [
+    {
+      "stage": "queued"
+    },
+    {
+      "stage": "allocate"
+    },
+    {
+      "stage": "executor",
+      "name": "opencode-cli-direct"
+    },
+    {
+      "stage": "executor_result",
+      "name": "opencode-cli-direct",
+      "result": "pass",
+      "elapsed_seconds": 49.262,
+      "metrics": {
+        "tokens": {
+          "input": 2929,
+          "output": 296,
+          "cacheRead": 4120,
+          "cacheWrite": 0
+        }
+      }
+    },
+    {
+      "stage": "candidate"
+    },
+    {
+      "stage": "allocate"
+    },
+    {
+      "stage": "gate",
+      "name": "docker-behavior"
+    },
+    {
+      "stage": "gate_result",
+      "name": "docker-behavior",
+      "result": "exit_1",
+      "elapsed_seconds": 7.893,
+      "metrics": null
+    },
+    {
+      "stage": "rollback"
+    },
+    {
+      "stage": "exhausted"
+    }
+  ],
+  "original_unchanged": true,
+  "accepted_commit": null,
+  "agent_isolation": "Tool and provider restrictions; independent no-network Docker gate, not OS-level executor egress isolation.",
+  "model_route_evidence": "OpenCode V2 debug configuration confirmed deny-by-default provider policy and sole loopback oMLX endpoint; configured model advertised by its local API. No OS-level network confinement.",
+  "comparison": "One local OpenCode trial. CLI finished normally, candidate failed independent behavior gate. Token fields are reported by the CLI and cache semantics differ across adapters; no cost or quality parity claim."
+}

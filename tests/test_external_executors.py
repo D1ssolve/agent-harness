@@ -4,7 +4,7 @@ from harness import server
 from harness.executors import profiles
 
 class RegisteredExternal(unittest.TestCase):
-    def exercise(self, kind, mode):
+    def exercise(self, kind, mode, local=False):
         with tempfile.TemporaryDirectory() as d:
             r=pathlib.Path(d).resolve(); repo=r/"repo"; repo.mkdir()
             def git(*a):
@@ -14,13 +14,13 @@ class RegisteredExternal(unittest.TestCase):
             git("add","."); git("commit","-qm","base")
             base=git("rev-parse","HEAD")
             home=r/"profile"; home.mkdir(mode=0o700)
-            if kind=="claude-cli":
+            if kind=="claude-cli" or local:
                 key=home/"api-key"; key.write_text("synthetic-fixture"); key.chmod(0o600)
             fake=r/"cli"
             fake.write_text(f"""#!{sys.executable}
 import json,os,pathlib,sys,time
 a=sys.argv[1:]
-kind={kind!r}; mode={mode!r}; home=pathlib.Path({str(home)!r})
+kind={kind!r}; mode={mode!r}; local={local!r}; home=pathlib.Path({str(home)!r})
 assert os.environ.get("OPENAI_API_KEY") is None
 assert os.environ["HOME"]!=str(home)
 assert 'Allowed write paths: ["input"]' in sys.stdin.read()
@@ -45,6 +45,15 @@ else:
  assert {{ "action":"edit","resource":"input","effect":"allow"}} in rules
  assert not any(x["effect"]=="allow" and x["action"] in ("shell","external_directory","subagent","skill","webfetch","*") for x in rules)
  assert os.environ.get("ANTHROPIC_API_KEY") is None
+ if local:
+  assert cfg["enabled_providers"]==["omlx"]
+  assert cfg["model"]==cfg["small_model"]=="omlx/local-model"
+  assert cfg["providers"]["omlx"]["settings"]["baseURL"]=="http://127.0.0.1:17632/v1"
+  assert cfg["providers"]["omlx"]["settings"]["apiKey"]=="{{env:HARNESS_OMLX_API_KEY}}"
+  assert os.environ["HARNESS_OMLX_API_KEY"]=="synthetic-fixture"
+  assert "synthetic-fixture" not in json.dumps(cfg)
+ else:
+  assert "providers" not in cfg and "HARNESS_OMLX_API_KEY" not in os.environ
  success={{"type":"step_finish","part":{{"id":"step1","type":"step-finish","reason":"stop","tokens":{{"input":20,"output":3,"cache":{{"read":7,"write":2}},"total":32}}}}}}
  error={{"type":"error","error":{{"message":"private synthetic marker"}}}}
 pathlib.Path("input").write_text("new")
@@ -57,6 +66,7 @@ else: print(json.dumps(success))
             fake.chmod(0o700)
             control=r/"control"; (control/"jobs").mkdir(parents=True)
             spec={"kind":kind,"binary":str(fake),"home":str(home),"model":"fixture/model" if kind=="opencode-cli" else "fixture-model","task":"Update the fixture","allow_cloud_context":True}
+            if local: spec.update(model="omlx/local-model",allow_cloud_context=False,local_endpoint="http://127.0.0.1:17632/v1",context_tokens=65536,output_tokens=4096)
             py=[sys.executable,"-I","-c"]
             job={"repo":str(repo),"executor":spec,"allowed_paths":["input"],"max_attempts":1,
                  "gates":[{"name":"behavior","argv":py+["assert open('input').read()=='new'"]}],
@@ -95,7 +105,25 @@ else: print(json.dumps(success))
         for mode in ("success","error","missing","scope","hang"):
             with self.subTest(mode=mode): self.exercise("opencode-cli",mode)
 
+    def test_opencode_local_registered(self):
+        self.exercise("opencode-cli","success",local=True)
+
 class ProtocolTests(unittest.TestCase):
+    def test_local_profile_rejects_non_loopback_and_cloud_routes(self):
+        with tempfile.TemporaryDirectory() as d:
+            home=pathlib.Path(d).resolve()
+            profile={"kind":"opencode-cli","binary":sys.executable,"home":str(home),
+                     "model":"omlx/local-model","task":"local","allow_cloud_context":False,
+                     "local_endpoint":"http://127.0.0.1:17632/v1","context_tokens":65536,"output_tokens":4096}
+            self.assertEqual(profiles.validate(profile),profile)
+            for extra in ({"local_endpoint":"https://api.example.com/v1"},
+                          {"local_endpoint":"http://127.0.0.1:17632/v1/../other"},
+                          {"local_endpoint":"http://127.0.0.1:99999/v1"},
+                          {"model":"openai/gpt"},{"kind":"codex-cli"},
+                          {"allow_cloud_context":True},{"output_tokens":65536}):
+                with self.subTest(extra=extra), self.assertRaises(ValueError):
+                    profiles.validate({**profile,**extra})
+
     def test_opencode_aggregates_complete_steps_only(self):
         from harness.executors.external_task import OpenCodeEvents
         def item(ident,reason,tokens):

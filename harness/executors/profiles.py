@@ -8,11 +8,28 @@ ADAPTERS = {"codex-cli": Path(__file__).resolve().with_name("codex_task.py"),
             "claude-cli": Path(__file__).resolve().with_name("external_task.py"),
             "opencode-cli": Path(__file__).resolve().with_name("external_task.py")}
 KEYS = {"kind", "binary", "home", "model", "task", "allow_cloud_context"}
+LOCAL_KEYS = KEYS | {"local_endpoint", "context_tokens", "output_tokens"}
 
 
 def validate(spec):
-    if (not isinstance(spec, dict) or set(spec) != KEYS
-            or not isinstance(spec.get("kind"), str) or spec["kind"] not in ADAPTERS or spec.get("allow_cloud_context") is not True):
+    if not isinstance(spec, dict) or not isinstance(spec.get("kind"), str) or spec["kind"] not in ADAPTERS:
+        raise ValueError("invalid_executor_profile")
+    if spec.get("allow_cloud_context") is True:
+        if set(spec) != KEYS:
+            raise ValueError("invalid_executor_profile")
+    elif spec.get("allow_cloud_context") is False and spec["kind"] == "opencode-cli":
+        if set(spec) != LOCAL_KEYS:
+            raise ValueError("invalid_executor_profile")
+        endpoint = spec["local_endpoint"]
+        match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/v1", endpoint) if isinstance(endpoint, str) else None
+        if not match or int(match.group(1)) > 65535:
+            raise ValueError("executor_local_endpoint_required")
+        if (type(spec["context_tokens"]) is not int or type(spec["output_tokens"]) is not int
+                or not 0 < spec["output_tokens"] < spec["context_tokens"] <= 1048576):
+            raise ValueError("executor_local_limits_required")
+        if not isinstance(spec["model"], str) or not re.fullmatch(r"omlx/[a-zA-Z0-9_.:-]+", spec["model"]):
+            raise ValueError("executor_local_model_required")
+    else:
         raise ValueError("invalid_executor_profile")
     for key in ("binary", "home", "model", "task"):
         if not isinstance(spec[key], str) or not spec[key].strip() or "\x00" in spec[key]:

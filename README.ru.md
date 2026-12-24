@@ -2,7 +2,7 @@
 
 **Настраиваемый harness для проверки правок AI-агентов.** Задай цель, выбери исполнителя и проверки, получи правку с доказательствами либо причину отказа.
 
-**Текущая интеграция:** чат Hermes Agent и нативный исполнитель Oh My OpenAgent (OmO). Первый зарегистрированный адаптер Codex CLI прошёл mock-тесты, тесты контроллера и [один живой прогон на публичном wtui](docs/evaluations/codex-wtui-live.json) с независимой проверкой в Docker. Зарегистрированные direct-адаптеры Claude Code и OpenCode V2 реализованы и проверены на тестовых CLI; живые прогоны ещё предстоят. [Развитие исполнителей и workflow](docs/project/ROADMAP.md#executor-and-workflow-direction).
+**Текущая интеграция:** чат Hermes Agent и нативный исполнитель Oh My OpenAgent (OmO). Первый зарегистрированный адаптер Codex CLI прошёл mock-тесты, тесты контроллера и [один живой прогон на публичном wtui](docs/evaluations/codex-wtui-live.json) с независимой проверкой в Docker. Зарегистрированные direct-адаптеры Claude Code и OpenCode V2 реализованы и проверены на тестовых CLI; [Живой OpenCode/oMLX-прогон](docs/evaluations/opencode-omlx-wtui-live.json) завершился, но независимая проверка в Docker отклонила правку локальной модели; живой прогон Claude ещё предстоит. [Развитие исполнителей и workflow](docs/project/ROADMAP.md#executor-and-workflow-direction).
 
 [![CI](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)

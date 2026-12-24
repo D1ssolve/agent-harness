@@ -162,8 +162,22 @@ def command(spec,cwd,config,paths):
     permissions=[{"action":"*","resource":"*","effect":"deny"}]
     permissions.extend({"action":a,"resource":"*","effect":"allow"} for a in ("read","glob","grep"))
     permissions.extend({"action":"edit","resource":p,"effect":"allow"} for p in paths)
-    (folder/"opencode.json").write_text(json.dumps({"permissions":permissions,
-        "agents":{"harness-bounded":{"mode":"primary","permissions":permissions}}}))
+    settings = {"permissions":permissions,
+        "agents":{"harness-bounded":{"mode":"primary","permissions":permissions}}}
+    if spec["allow_cloud_context"] is False:
+        # Only the explicitly configured loopback provider is eligible.
+        # Do not inherit cloud credentials or store the key in JSON.
+        env["HARNESS_OMLX_API_KEY"] = private_api_key(home)
+        model_id = spec["model"].split("/", 1)[1]
+        settings.update({"enabled_providers":["omlx"],"update":"disable",
+            "model":spec["model"],"small_model":spec["model"],
+            "providers":{"omlx":{"name":"Local oMLX",
+                "package":"@opencode/ai/providers/openai-compatible",
+                "settings":{"baseURL":spec["local_endpoint"],"apiKey":"{env:HARNESS_OMLX_API_KEY}"},
+                "models":{model_id:{"modelID":model_id,"capabilities":{"tools":True,
+                    "input":["text"],"output":["text"]},
+                    "limit":{"context":spec["context_tokens"],"output":spec["output_tokens"]}}}}}})
+    (folder/"opencode.json").write_text(json.dumps(settings))
     return ([spec["binary"],"--standalone","run","--archived","--format","json","--agent","harness-bounded","--model",spec["model"]],
             env,OpenCodeEvents())
 

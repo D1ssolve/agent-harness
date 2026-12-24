@@ -55,7 +55,7 @@ commands. Native process handling and metrics validation are shared by all three
 | --- | --- | --- | --- |
 | `codex-cli` | Codex exec, ephemeral JSONL | Dedicated CODEX_HOME; explicit model | Controller fixtures + live public task |
 | `claude-cli` | Claude Code bare print, stream-json | Dedicated 0700 home with operator-provisioned `api-key` file (0600); explicit Claude model | Controller fixtures only; CLI absent on development Mac |
-| `opencode-cli` | OpenCode **V2** standalone run, archived JSONL | Dedicated data home (XDG_DATA_HOME), e.g. provider/model; generated temporary config | Controller fixtures + installed V2.6.6 config/agent diagnostic; live run pending |
+| `opencode-cli` | OpenCode **V2** standalone run, archived JSONL | Dedicated data home (XDG_DATA_HOME), e.g. provider/model; generated temporary config | Controller fixtures + [live local oMLX trial](../evaluations/opencode-omlx-wtui-live.json); CLI succeeded, independent gate rejected patch |
 
 Claude uses documented [bare mode](https://code.claude.com/docs/en/headless), no session
 persistence, an explicit empty MCP list, Read/Edit/Write/Glob/Grep only and
@@ -78,6 +78,39 @@ provisioned with the official auth login flow using the same private data
 directory and a separate config/HOME. Archived sessions still exist in the
 dedicated data profile; archive is not deletion. Never put credentials in a
 repository or receipt.
+
+### Local oMLX model with OpenCode
+
+Use the same registered job and independent checks but replace the executor
+object with the following. The operator sets the actual model ID and the
+server's configured context and output limits.
+
+```json
+{
+  "kind": "opencode-cli",
+  "binary": "/absolute/path/to/opencode",
+  "home": "/absolute/path/to/private-local-profile",
+  "model": "omlx/gemma-4-E4B-it-oQ4e-mtp",
+  "task": "Implement the explicitly approved task",
+  "allow_cloud_context": false,
+  "local_endpoint": "http://127.0.0.1:17632/v1",
+  "context_tokens": 65536,
+  "output_tokens": 4096
+}
+```
+
+The endpoint must be HTTP on the literal IPv4 loopback address, with an explicit
+valid port and the exact /v1 path. Only the configured `omlx` provider is
+allowed; the same model is also selected for title generation. The temporary
+OpenCode configuration disables update checks. The local server's key is
+provisioned in a dedicated 0600 `api-key` file inside the 0700 profile, outside
+version control; only the child environment receives it. No fallback to cloud
+providers is configured. Actual OpenCode V2.6.6 configuration validated the provider policy. On the
+public wtui task, local Gemma completed the adapter turn in 49.262 s, but
+the independent Docker behavior gate rejected its candidate. Total 58.209 s,
+one attempt; original unchanged. This proves the execution path, not coding
+quality. This is not an OS-level egress restriction. See [OpenCode's
+custom provider configuration](https://opencode.ai/docs/models/).
 
 These are **native tool-policy controls, not OS sandboxing** for Claude or
 OpenCode. Managed/system configuration, native implementation and provider
