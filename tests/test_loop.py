@@ -551,7 +551,7 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(s["status"], "accepted")
         settings = asdict(replace(self.policy, max_tokens_by_role=limits))
         for key in ("max_cost_usd", "conditional_gates", "isolation", "runtimes", "native_proposal_only",
-                    "shared_hermes_budget", "docker_verifier"):
+                    "shared_hermes_budget", "docker_verifier", "verification", "external"):
             settings.pop(key)
         self.assertEqual(s["policy"], hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest())
         self.assertNotEqual(s["policy"], legacy["policy"])
@@ -570,7 +570,7 @@ class LoopTests(unittest.TestCase):
         s = self.run_job()
         settings = asdict(self.policy)
         for key in ("max_cost_usd", "conditional_gates", "isolation", "runtimes", "native_proposal_only",
-                    "max_tokens_by_role", "shared_hermes_budget", "docker_verifier"):
+                    "max_tokens_by_role", "shared_hermes_budget", "docker_verifier", "verification", "external"):
             settings.pop(key)
         self.assertEqual(s["policy"], hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest())
         self.assertNotIn("max_tokens_by_role", s["verification_receipt"])
@@ -711,6 +711,33 @@ class BubblewrapTests(unittest.TestCase):
 
     def python(self, source):
         return (self.exe, "-I", "-c", source)
+
+    def test_external_ci_gate_checks_and_audits_the_same_sha(self):
+        root = Path(__file__).resolve().parents[1]
+        launcher = self.root / "axiom"
+        launcher.write_text('#!/bin/sh\nexec "$AXIOM_PYTHON" -m axiom "$@"\n')
+        launcher.chmod(0o700)
+        profile = self.root / "profile.json"
+        profile.write_text(json.dumps({
+            "allowed_paths": ["value"], "isolation": "bwrap", "runtimes": self.policy.runtimes,
+            "gates": [asdict(self.policy.gates[0])],
+            "reviewer": {"name": "review", "argv": self.python("import os; assert os.getcwd() == '/work'")},
+            "verification": {"spec": {"goal": "Set value", "criteria": ["Must be 42"]},
+                             "invariants": [{"id": "VALUE", "check": "acceptance", "criterion": 1}]},
+        }))
+        base = self.git("rev-parse", "HEAD").decode()
+        for value, expected in [("41", 1), ("42", 0)]:
+            (self.repo / "value").write_text(value)
+            self.git("-c", "user.name=fixture", "-c", "user.email=fixture@localhost", "commit", "-qam", value)
+            head = self.git("rev-parse", "HEAD").decode()
+            env = dict(os.environ, AXIOM_PYTHON=sys.executable, AXIOM_BIN=str(launcher), BASE_SHA=base,
+                       HEAD_SHA=head, PRIVATE_DIR=str(self.root), CHECKOUT=str(self.repo), OPERATOR_PROFILE=str(profile))
+            result = subprocess.run(["sh", "integrations/ci/verify.sh"], cwd=root, env=env,
+                                    text=True, capture_output=True, timeout=90)
+            self.assertEqual(result.returncode, expected, result.stderr)
+            if expected == 0:
+                self.assertEqual(json.loads(result.stdout)["accepted_sha"], head)
+            self.assertEqual(self.git("rev-parse", "HEAD").decode(), head)
 
     def test_steps_see_only_their_worktree(self):
         secret = self.root / "secret"

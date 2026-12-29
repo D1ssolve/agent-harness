@@ -98,7 +98,7 @@ def _run_signatures(state) -> set | None:
         raise ValueError("status does not match the receipt decision")
     version = receipt.get("version", 1)
     attempts = receipt.get("attempts")
-    if (type(version) is not int or version != 1 or not isinstance(attempts, list) or len(attempts) > MAX_ATTEMPTS
+    if (type(version) is not int or version not in (1, 2) or not isinstance(attempts, list) or len(attempts) > MAX_ATTEMPTS
             or not all(isinstance(attempt, dict) for attempt in attempts)):
         raise ValueError("malformed receipt")
     return {sig for attempt in attempts if (sig := _attempt_signature(attempt)) is not None}

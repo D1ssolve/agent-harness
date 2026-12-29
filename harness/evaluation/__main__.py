@@ -47,11 +47,17 @@ def main(argv: list[str] | None = None) -> int:
     suggestion.add_argument("--min-runs", type=int, default=2)
     suggestion.add_argument("--stage", action="store_true", help="archive the deterministic candidate, never activate it")
     usage = modes.add_parser("usage-report", help="show controller and Hermes usage side by side (read-only)")
-    usage.add_argument("--receipt", type=Path, help="version 1 verification receipt or controller state JSON")
+    usage.add_argument("--receipt", type=Path, help="version 1 or 2 verification receipt or controller state JSON")
     usage.add_argument("--hermes-ledger", type=Path, help="optional local Hermes usage.sqlite3 path")
     usage.add_argument("--run-id", help="optional run UUID for unshared Hermes launch requests")
     modes.add_parser("rehearse-go-hybrid", help="verify Go cloud/hybrid evidence with offline fixtures")
+    modes.add_parser("interlocks", help="run five offline v2 semantic mutation controls")
     args = parser.parse_args(argv)
+    if args.action == "interlocks":
+        from .interlocks import run as run_interlocks
+        result = run_interlocks()
+        print(json.dumps(result, indent=2))
+        return 0 if result["passed"] else 1
     if args.action == "rehearse-go-hybrid":
         from .go_hybrid_control import rehearse
         try:

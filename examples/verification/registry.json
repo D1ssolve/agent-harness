@@ -1,0 +1,12 @@
+{
+  "invariants": [
+    {
+      "id": "PROJECT-MIN-PAGES",
+      "description": "Never omit an item on the final partial page",
+      "paths": ["offset.txt"],
+      "check": "minimal",
+      "risk": "standard",
+      "example": {"input": 5, "expected": 2}
+    }
+  ]
+}

@@ -19,6 +19,7 @@ import time
 
 if __name__ != "__main__":
     # The standalone step supervisor (python -I loop.py) only launches already prepared argv.
+    from harness import verification
     from harness.controller import isolation
     from harness.omo import docker_runner
     from harness.omo.hermes_budget import HermesBudget, HermesBudgetStop
@@ -60,6 +61,8 @@ class Policy:
     max_tokens_by_role: dict = dataclasses.field(default_factory=dict)
     shared_hermes_budget: dict | None = None
     docker_verifier: dict | None = None
+    verification: dict | None = None
+    external: dict | None = None
 
 
 def _literal_path(path):
@@ -90,12 +93,20 @@ def _validate(p: Policy):
             or not isinstance(shared["path"], str) or not Path(shared["path"]).is_absolute()
             or Path(shared["path"]).name != "provider-budget.sqlite3"):
         raise ValueError("invalid shared Hermes budget")
+    verification.validate(p)
+    if p.external is not None:
+        ext = p.external
+        if (not isinstance(ext, dict) or p.verification is None or p.max_attempts != 1
+                or p.native_proposal_only or set(ext) not in ({"base", "candidate"}, {"base", "patch_sha256"})
+                or not all(isinstance(x, str) and verification.SHA.fullmatch(x) for x in ext.values())
+                or ("patch_sha256" in ext and len(ext["patch_sha256"]) != 64)):
+            raise ValueError("invalid_external_candidate")
     isolation.check_mode(p.isolation, p.runtimes)
     if type(p.native_proposal_only) is not bool or (p.native_proposal_only and p.isolation not in ("bwrap", "docker")):
         raise ValueError("native proposal mode requires bwrap or docker isolation")
     docker = p.docker_verifier
     if p.isolation == "docker":
-        if (not p.native_proposal_only or not isinstance(docker, dict)
+        if ((not p.native_proposal_only and not p.external) or not isinstance(docker, dict)
                 or set(docker) != {"context", "image_id"}
                 or not isinstance(docker["context"], str) or not docker_runner.CONTEXT.fullmatch(docker["context"])
                 or not isinstance(docker["image_id"], str) or not docker_runner.IMAGE.fullmatch(docker["image_id"])):
@@ -523,6 +534,8 @@ def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_e
         env.update(HARNESS_ATTEMPT=str(state["attempt"]), HARNESS_FEEDBACK=state["reason"],
                    HARNESS_STEP_DEADLINE=str(deadline), HARNESS_ROLE=role, HARNESS_BASE=state["base"], HARNESS_ROUTE=cmd.name)
         if role == "executor" and state["events"]:
+            if state.get("counterexamples"):
+                env["HARNESS_COUNTEREXAMPLES"] = json.dumps(state["counterexamples"][-12:])
             last = next((e for e in reversed(state["events"]) if e["stage"] == "rollback"), {})
             if last.get("attempt") == state["attempt"] - 1 and last.get("feedback"):
                 env["HARNESS_CHECK_FEEDBACK"] = json.dumps(last["feedback"])
@@ -576,13 +589,13 @@ def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_e
 
 
 
-def _docker_gate(folder, state, cmd, checkout, seconds, config):
+def _docker_gate(folder, state, cmd, checkout, seconds, config, role="gate"):
     """Verify a disposable read-only copy. Do not expose Git, provider credentials, or the host."""
     if _cancelled(folder, state):
         return "cancelled"
     started = time.monotonic()
     deadline = min(time.time() + seconds, state["deadline"])
-    _event(folder, state, "gate", name=cmd.name)
+    _event(folder, state, role, name=cmd.name)
     verdict = "launch_error"
     try:
         with tempfile.TemporaryDirectory(dir=folder / "scratch") as sandbox:
@@ -602,7 +615,7 @@ def _docker_gate(folder, state, cmd, checkout, seconds, config):
                    "docker_session_cancelled": "cancelled"}.get(str(exc), "launch_error")
     except OSError:
         verdict = "launch_error"
-    _event(folder, state, "gate_result", name=cmd.name, result=verdict, metrics=None,
+    _event(folder, state, role + "_result", name=cmd.name, result=verdict, metrics=None,
            elapsed_seconds=round(time.monotonic() - started, 3))
     return verdict
 
@@ -828,6 +841,8 @@ def _receipt(state, policy):
         }
         if policy.max_tokens_by_role:
             result["task_contract"]["budget"]["max_tokens_by_role"] = dict(policy.max_tokens_by_role)
+    if policy.verification is not None:
+        verification.enrich(result, state, policy)
     return result
 
 
@@ -839,8 +854,44 @@ def _finish(folder, state, outcome, reason, *, policy=None):
     return state
 
 
+def _external_candidate(folder, tree, state, p):
+    ext = p.external
+    if "candidate" in ext:
+        sha = ext["candidate"]
+        if _git(folder, tree, "cat-file", "-t", sha).strip() != b"commit":
+            return None, "invalid_candidate"
+        _git(folder, tree, "merge-base", "--is-ancestor", state["base"], sha)
+        return sha, "pass"
+    raw = _read_bounded(folder.parent / "candidate.patch", 8 * 1024 * 1024)
+    if not raw or hashlib.sha256(raw).hexdigest() != ext["patch_sha256"]:
+        return None, "patch_mismatch"
+    with tempfile.NamedTemporaryFile(dir=folder / "scratch") as patch:
+        patch.write(raw)
+        patch.flush()
+        _git(folder, tree, "apply", "--index", "--whitespace=nowarn", patch.name)
+    return _candidate(folder, tree, state, p.allowed_paths)
+
+
+def _scope(folder, state, commit, allowed):
+    clone = folder / "clone"
+    raw = _git(folder, clone, "diff", "--no-ext-diff", "--no-textconv", "--name-only",
+               "--no-renames", "-z", state["base"], commit)
+    files = {os.fsdecode(x) for x in raw.split(b"\0") if x}
+    if not files:
+        return set(), "empty_candidate"
+    if not files.issubset(allowed):
+        return set(), "scope_violation"
+    for entry in _git(folder, clone, "ls-tree", "-z", commit, "--", *sorted(files)).split(b"\0"):
+        if entry and entry.split(b" ", 1)[0] not in (b"100644", b"100755"):
+            return set(), "unsupported_file_type"
+    return files, "pass"
+
+
 def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
     settings = dataclasses.asdict(p)
+    for key in ("verification", "external"):
+        if settings[key] is None:
+            settings.pop(key)
     if p.docker_verifier is None:
         settings.pop("docker_verifier")
     if p.isolation == "none":
@@ -863,7 +914,8 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
     if not state_file.exists():
         if any(folder.iterdir()):
             raise ValueError("new run requires an empty directory")
-        base = _git(folder, repo, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+        base = (p.external["base"] if p.external else
+                _git(folder, repo, "rev-parse", "--verify", "HEAD^{commit}").decode().strip())
         now = time.time()
         state = dict(status="running", reason="", attempt=0, events=[], allocated=[],
                      repo=str(repo), policy=fingerprint, base=base, escalations=0, cancel_file=cancel_file,
@@ -895,6 +947,10 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
         return _finish(folder, state, "cancelled", "cancelled", policy=p)
     if stop := _stop_reason(state):
         return _finish(folder, state, "exhausted", stop, policy=p)
+    if p.verification is not None:
+        state["admission"] = verification.admission(p)
+        if state["admission"]["issues"]:
+            return _finish(folder, state, "failed", state["admission"]["issues"][0], policy=p)
     jail = None
     if p.isolation == "docker":
         try:
@@ -913,6 +969,15 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
             temporary = Path(staging) / "clone"
             _git(folder, folder, "clone", "--no-local", "--no-checkout", repo, temporary)
             _git(folder, temporary, "remote", "remove", "origin")
+            if p.external:
+                # CI often checks out a detached commit not reachable from any branch.
+                ids = [p.external[k] for k in ("base", "candidate") if k in p.external]
+                _git(folder, temporary, "fetch", "--no-tags", "--no-recurse-submodules", repo, *ids)
+                for sha in ids:
+                    if _git(folder, temporary, "rev-parse", "--verify", sha).decode().strip() != sha:
+                        raise ValueError("invalid_object_id")
+                if _git(folder, temporary, "cat-file", "-t", ids[0]).strip() != b"commit":
+                    raise ValueError("invalid_base")
             temporary.rename(clone)
     proposal = None
     if p.native_proposal_only:
@@ -942,27 +1007,27 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
         if proposal:
             native = {"inputs": {"HARNESS_PROPOSAL_CONTEXT": ("context.json", proposal["payload"])},
                       "output": ("HARNESS_PROPOSAL_FILE", "proposal.json")}
-        verdict = _budgeted_step(p, folder, lock, state, route, tree, "executor", p.step_seconds, jail=jail, native=native)
+        if p.external:
+            commit, verdict = _external_candidate(folder, tree, state, p)
+        else:
+            verdict = _budgeted_step(p, folder, lock, state, route, tree, "executor", p.step_seconds,
+                                     jail=jail, native=native)
         if verdict == "pass" and proposal:
             # The controller, not the model, writes validated text into its own disposable worktree.
             verdict = _apply_proposal(tree, native.get("result"), proposal["context"])
-        if verdict == "pass":
+        if verdict == "pass" and not p.external:
             commit, verdict = _candidate(folder, tree, state, p.allowed_paths)
         if verdict == "pass":
             _event(folder, state, "candidate", sha=commit)
             # Route by the controller's committed diff, not the task text or worker metadata.
-            matched = set()
-            if p.conditional_gates:
-                raw = _git(folder, clone, "diff", "--no-ext-diff", "--name-only", "--no-renames",
-                           "-z", state["base"], commit)
-                matched = {os.fsdecode(name) for name in raw.split(b"\0") if name}
-                if not matched.issubset(p.allowed_paths):
-                    _recover(folder, state)
-                    _event(folder, state, "rollback", reason="scope_violation")
-                    return _finish(folder, state, "exhausted", "scope_violation", policy=p)
-            checks = ([("gate", gate, True) for gate in p.gates]
-                      + [("gate", rule.gate, not matched.isdisjoint(rule.paths)) for rule in p.conditional_gates]
-                      + [("review", p.reviewer, True)])
+            matched, verdict = _scope(folder, state, commit, p.allowed_paths)
+            if verdict != "pass":
+                _recover(folder, state)
+                _event(folder, state, "rollback", reason=verdict)
+                return _finish(folder, state, "exhausted", verdict, policy=p)
+            if p.verification is not None:
+                _event(folder, state, "scope", files=sorted(matched))
+            checks = verification.check_plan(p, matched)
             for i, (role, check, required) in enumerate(checks):
                 if not required:
                     _event(folder, state, "gate_skipped", name=check.name, result="not_applicable")
@@ -981,8 +1046,8 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
                     inspect = _tree(folder, state, f"check-{state['attempt']}-{i}", commit)
                 execute = _budgeted_step if role == "review" else _execute
                 policy_arg = (p,) if role == "review" else ()
-                if role == "gate" and p.isolation == "docker":
-                    verdict = _docker_gate(folder, state, check, inspect, p.step_seconds, p.docker_verifier)
+                if p.isolation == "docker" and (role == "gate" or p.external):
+                    verdict = _docker_gate(folder, state, check, inspect, p.step_seconds, p.docker_verifier, role)
                 else:
                     verdict = execute(*policy_arg, folder, lock, state, check, inspect, role, p.step_seconds,
                                       jail=jail, extra_env=extra, candidate=commit, native=native)
@@ -992,6 +1057,11 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
                     event = state["events"][-1]
                     feedback = check_feedback(dict(stage=role, check=check.name, result=verdict,
                         finding=(event.get("metrics") or {}).get("review_finding")))
+                    if feedback and p.verification is not None:
+                        examples = state.setdefault("counterexamples", [])
+                        for row in verification.failures(p.verification, matched, check.name, verdict):
+                            if row not in examples:
+                                examples.append(row)
                     verdict = f"{role}/{check.name}/{verdict}"
                     break
         if _cancelled(folder, state):
@@ -999,6 +1069,12 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
         elif time.time() >= state["deadline"]:
             verdict = "time_budget"
         if verdict == "pass":
+            if p.verification is not None:
+                observed = [(e["stage"], e["name"], e["result"]) for e in state["events"]
+                            if e["attempt"] == state["attempt"] and e["stage"] in ("gate_result", "review_result")]
+                if observed != [(role + "_result", check.name, "pass") for role, check, required in checks if required]:
+                    _recover(folder, state)
+                    return _finish(folder, state, "failed", "incomplete_evidence", policy=p)
             # Only expose a clean checkout of precisely the commit independently checked.
             artifact = _tree(folder, state, f"accepted-{state['attempt']}", commit)
             _git(folder, clone, "worktree", "remove", "--force", tree)

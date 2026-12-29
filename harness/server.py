@@ -16,6 +16,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from harness import __version__, verification
 from harness.controller import live_worktree, loop
 from harness.executors import profiles
 from harness.omo import dialogue, execution_plan, workflows
@@ -25,7 +26,7 @@ from harness.workspace import authorized, binding, scope_dir, session_binding
 CONTROLLER = ROOT / "harness/controller"
 
 
-def policy(data):
+def policy(data, *, external=None):
     def command(item, typ):
         return typ(item["name"], tuple(item["argv"]))
     conditional = data.get("conditional_gates", [])
@@ -41,6 +42,8 @@ def policy(data):
             or not all(isinstance(path, str) for path in runtimes)):
         raise ValueError("invalid isolation configuration")
     return loop.Policy(
+        verification=verification.load_registry(data.get("verification"), data["allowed_paths"], data.get("repo")),
+        external=external,
         routes=tuple(command(x, loop.Route) for x in data["routes"]),
         gates=tuple(command(x, loop.Gate) for x in data["gates"]),
         reviewer=command(data["reviewer"], loop.Gate),
@@ -73,10 +76,18 @@ def read_job(control, name, selected=None):
 
     if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
         raise ValueError("invalid job name")
-    data = json.loads((control / "jobs" / (name + ".json")).read_text())
+    data = json.loads((control / "jobs" / (name + ".json")).read_text(),
+                      object_pairs_hook=loop._unique_keys)
     data = profiles.normalize_job(data, control / "executor-profile.json")
     if not Path(data["repo"]).is_absolute():
         raise ValueError("absolute repo required")
+    if data.get("verification") is not None:
+        if "worktree_binding" in data:
+            raise ValueError("verification_requires_disposable_checkout")
+        spec = data["verification"]["spec"]
+        goal = data.get("executor", {}).get("task", data.get("native_baseline_task"))
+        if goal is not None and goal != spec["goal"]:
+            raise ValueError("verification_goal_mismatch")
     loop._validate(policy(data))
     return data
 
@@ -264,6 +275,10 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
                         raise ValueError("request_id_contract_conflict")
                     raise ValueError("request_id already used for a different task or workflow")
             return folder
+        if interactive and data.get("verification") is not None:
+            spec = data["verification"]["spec"]
+            if not contract or spec != {key: contract[key] for key in ("goal", "criteria")}:
+                raise ValueError("verification_contract_mismatch")
         allowed = None
         if task is not None:
             # Validate operator risk rules against the original profile, then evaluate the
@@ -276,6 +291,8 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
             if scope is not None:
                 if not set(scope).issubset(data["allowed_paths"]):
                     raise ValueError("task_scope_exceeds_operator_profile")
+                if data.get("verification") and set(scope) != set(data["allowed_paths"]):
+                    raise ValueError("verification_requires_registered_scope")
                 data["allowed_paths"] = scope
                 rules = []
                 for rule in data.get("conditional_gates", []):
@@ -561,7 +578,7 @@ def serve(control):
                 initialized = True
                 version = params.get("protocolVersion")
                 result = {"protocolVersion": version if version in {"2025-11-25","2025-06-18","2025-03-26","2024-11-05"} else "2025-11-25",
-                          "capabilities": {"tools": {}}, "serverInfo": {"name": "engineering-harness", "version": "0.1"}}
+                          "capabilities": {"tools": {}}, "serverInfo": {"name": "axiom", "version": __version__}}
             elif method == "ping":
                 result = {}
             elif not initialized:
