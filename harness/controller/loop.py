@@ -648,10 +648,18 @@ def _recover(folder, state):
                 _git(folder, clone, "worktree", "remove", "--force", path, cleanup=True)
             except subprocess.CalledProcessError:
                 registered = _git(folder, clone, "worktree", "list", "--porcelain", "-z", cleanup=True)
-                if os.fsencode("worktree " + str(path)) in registered.split(b"\0"):
+                key = os.fsencode("worktree " + str(path))
+                record = next((entry.split(b"\0") for entry in registered.split(b"\0\0")
+                               if entry.startswith(key + b"\0")), None)
+                if record is None:
+                    # A crash before Git registered this controller-owned directory.
+                    shutil.rmtree(path)
+                elif b"locked initializing" in record:
+                    # A deadline can kill worktree add before Git clears its temporary
+                    # lock. Override only that lock on this exact private allocation.
+                    _git(folder, clone, "worktree", "remove", "--force", "--force", path, cleanup=True)
+                else:
                     raise
-                # A crash before git registered this controller-owned directory.
-                shutil.rmtree(path)
     if clone.exists():
         _git(folder, clone, "worktree", "prune", "--expire", "now", cleanup=True)
     state["allocated"] = []
