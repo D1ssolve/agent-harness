@@ -6,8 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from harness import skill_versions
-from harness.skill_trial import (
+from axios import skill_versions
+from axios.skill_trial import (
     CONTROLS,
     LoadEvidence,
     RunEvent,

@@ -6,10 +6,10 @@ import tempfile
 import unittest
 import uuid
 
-from harness import skill_versions
-from harness.controller.loop import Gate, Policy, Route, run
-from harness.evaluation.failure_trends import TrendError
-from harness.evaluation.skill_suggestions import SuggestionError, propose_from_history
+from axios import skill_versions
+from axios.controller.loop import Gate, Policy, Route, run
+from axios.evaluation.failure_trends import TrendError
+from axios.evaluation.skill_suggestions import SuggestionError, propose_from_history
 
 POLICY = "a" * 64
 OTHER = "b" * 64
@@ -111,7 +111,7 @@ class SkillSuggestionsTests(unittest.TestCase):
             receipt = state["verification_receipt"]
             self.assertNotEqual(receipt["decision"], "accepted")
             self.assertEqual(receipt["attempts"][0]["failure"]["code"], "scope_violation")
-        cli = [sys.executable, "-m", "harness.evaluation", "skill-suggest",
+        cli = [sys.executable, "-m", "axios.evaluation", "skill-suggest",
                "--control", str(self.control), "--store", str(self.store), "--skill", "demo",
                "--base", self.base, "--policy", receipt["policy_sha256"], "--stage"]
         result = json.loads(subprocess.check_output(cli, text=True, timeout=20))

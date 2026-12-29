@@ -8,12 +8,12 @@ For five items, offset `0` gives one page and loses an item. Offset `3` gives tw
 
 ## Run the complete example
 
-Use Python 3.11+ and Git from a trusted Axiom checkout on Linux or macOS. Run this block in a new shell at the repository root. The block creates its own data and uses `--trust-host` to run trusted local checks. Do not reuse host execution for a pull request from an untrusted source.
+Use Python 3.11+ and Git from a trusted Axios checkout on Linux or macOS. Run this block in a new shell at the repository root. The block creates its own data and uses `--trust-host` to run trusted local checks. Do not reuse host execution for a pull request from an untrusted source.
 
 ```sh
 set -eu
 umask 077
-work=$(mktemp -d "${TMPDIR:-/tmp}/axiom.XXXXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/axios.XXXXXXXX")
 repo="$work/source"
 git init -q "$repo"
 git -C "$repo" config core.hooksPath /dev/null
@@ -35,20 +35,20 @@ for check in [*profile['gates'], profile['reviewer']]:
     check['argv'][:3] = [sys.executable, '-I', str(d / 'pages.py')]
 pathlib.Path(sys.argv[1]).write_text(json.dumps(profile))
 PY
-python3 -m axiom preflight --profile "$work/profile.json"
-python3 -m axiom verify --profile "$work/profile.json" --trust-host \
+python3 -m axios preflight --profile "$work/profile.json"
+python3 -m axios verify --profile "$work/profile.json" --trust-host \
   --repo "$repo" --base "$base" --candidate "$sha" --output "$work/first"
 git -C "$repo" diff --binary "$base" "$sha" > "$work/update.patch"
-python3 -m axiom verify --profile "$work/profile.json" --trust-host \
+python3 -m axios verify --profile "$work/profile.json" --trust-host \
   --repo "$repo" --base "$base" --patch "$work/update.patch" --output "$work/second"
-python3 -m axiom audit --profile "$work/profile.json" --base "$base" --candidate "$sha" \
+python3 -m axios audit --profile "$work/profile.json" --base "$base" --candidate "$sha" \
   --receipt "$work/first/receipt.json"
-python3 -m axiom audit --profile "$work/profile.json" --base "$base" --patch "$work/update.patch" \
+python3 -m axios audit --profile "$work/profile.json" --base "$base" --patch "$work/update.patch" \
   --receipt "$work/second/receipt.json"
 echo 1 > "$repo/offset.txt"
 git -C "$repo" commit -qam negative
 bad=$(git -C "$repo" rev-parse HEAD)
-python3 -m axiom calibrate --profile "$work/profile.json" --trust-host --repo "$repo" \
+python3 -m axios calibrate --profile "$work/profile.json" --trust-host --repo "$repo" \
   --base "$base" --bad "$bad" --good "$sha" --expect-failure minimal --output "$work/calibration"
 printf 'Private example directory: %s\n' "$work"
 ```
@@ -59,7 +59,7 @@ printf 'Private example directory: %s\n' "$work"
 | --- | --- |
 | `preflight` | `risk` is `advanced` and `issues` is empty. This checks the profile structure and required reviews. |
 | First `verify` | `first/receipt.json` contains `decision: accepted` and `accepted_sha` equals the requested commit. |
-| Second `verify` | `second/receipt.json` binds `patch_sha256` to the supplied bytes. Axiom creates a commit inside its private clone. |
+| Second `verify` | `second/receipt.json` binds `patch_sha256` to the supplied bytes. Axios creates a commit inside its private clone. |
 | Both `audit` calls | `decision: consistent`. The stored evidence agrees with the supplied identity and policy. |
 | `calibrate` | `passed: true`, `negative: exit_1` and `positive: pass`. The known defect must fail at `minimal`. |
 

@@ -9,8 +9,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from harness import server
-from harness.executors import codex_task, profiles
+from axios import server
+from axios.executors import codex_task, profiles
 
 
 class EventsTests(unittest.TestCase):

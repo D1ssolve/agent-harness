@@ -1,4 +1,4 @@
-# Axiom 1.0.0 · Документация
+# Axios 1.0.0 · Документация
 
 [Первый запуск](../README.ru.md) · [English overview](../README.md) · [Справочник CLI](reference/cli.md) · [Версии](../CHANGELOG.md)
 
@@ -20,22 +20,14 @@
 
 ## Интеграции
 
+- [Python API](reference/python.md) — проверка коммита или патча и сверка отчёта без MCP.
 - [CI и внешние системы](integrations/ci.md) — проверка точного SHA и сверка отчёта.
 - [.NET](../integrations/dotnet/README.md) — требования к отчётам FsCheck и Stryker.NET.
 - [Исполнители](integrations/executors.md) — профили Codex CLI, Claude Code, OpenCode и локального oMLX.
-- [Hermes и OmO](integrations/hermes.md) — выбор проекта и диалог. [MCP](research/installation.md) — ручная настройка сервера.
+- [Hermes и OmO](integrations/hermes.md) — выбор проекта и диалог. [MCP](integrations/mcp.md) — ручная настройка сервера.
 
 ## Разработка и результаты
 
-[Архитектура](../ARCHITECTURE.md) · [Решение ADR 0005](adr/0005-axiom.md) · [Участие в разработке](../CONTRIBUTING.md) · [Инструкции для агентов](../AGENTS.md)
+[Архитектура](../ARCHITECTURE.md) · [Решение ADR 0001](adr/0001-axios.md) · [Участие в разработке](../CONTRIBUTING.md) · [Инструкции для агентов](../AGENTS.md)
 
-[План и ограничения](project/ROADMAP.md) · [Проверки релиза](project/PROGRESS.md) · [Архив экспериментов](evaluations/README.md)
-
-## Переход с agent-harness
-
-1. Установи Axiom в новое окружение и проверь `axiom --version`. Обнови команды в задачах и CI до `axiom` или `python3 -m axiom`. Имя дистрибутива для сборки — `axiom-engineering`.
-2. Сохрани частный каталог заданий и действующие привязки. Задания без `verification` продолжают выдавать отчёты v1. Для v2 перенеси требования и проверки в [контракт](reference/policy.md). Старые отчёты нельзя переименовать в v2 и использовать для `audit`.
-3. Если изменился каталог, сверь абсолютные пути к серверу, профилям и программам. В Hermes ключ подключения остаётся `engineering`, сервер сообщает имя `axiom`. Проверь скрипт загрузки zsh и повторно просмотри затронутые согласования Critical.
-4. Запусти демонстрацию и калибровку перед подключением реального проекта. Адрес GitHub пока сохраняет исходное имя репозитория.
-
-Имена `harness/` и `HARNESS_*` сохранены у внутренних модулей и переменных окружения. Для установки и запуска используй инструкции Axiom.
+[План и ограничения](project/ROADMAP.md) · [Проверки релиза](project/PROGRESS.md)

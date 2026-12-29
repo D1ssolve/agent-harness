@@ -12,11 +12,11 @@ import time
 import unittest
 from unittest.mock import patch
 
-from harness import server, setup_hermes
-from harness.controller import live_worktree, worktree_state
-from harness.controller.live_worktree import GATE_PATH
+from axios import server, setup_hermes
+from axios.controller import live_worktree, worktree_state
+from axios.controller.live_worktree import GATE_PATH
 from test_omo_chat import FAKE
-from harness.workspace import authorize, binding, select_workspace, session_binding
+from axios.workspace import authorize, binding, select_workspace, session_binding
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -43,7 +43,7 @@ class WorkspaceTests(unittest.TestCase):
         self.binary.write_text("#!" + sys.executable + "\n" + FAKE)
         self.binary.chmod(0o700)
         (self.home/"case").write_text("change")
-        env = patch.dict(os.environ, HARNESS_OMO_HOME=str(self.home), HARNESS_OMO_BIN=str(self.binary))
+        env = patch.dict(os.environ, AXIOS_OMO_HOME=str(self.home), AXIOS_OMO_BIN=str(self.binary))
         self.selected = binding(self.tree)
         env.start()
         self.addCleanup(env.stop)
@@ -67,8 +67,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(session_binding(self.control, self.tree), selected)
 
     def test_optional_workflows_are_bound_to_the_selected_worktree_and_branch(self):
-        from harness.omo import workflows
-        from harness.workspace import scope_dir
+        from axios.omo import workflows
+        from axios.workspace import scope_dir
         names = ",".join(workflows.BOUND_OPTIONAL)
         def allowed():
             project = server.read_job(scope_dir(self.control, self.tree), "current", binding(self.tree))
@@ -260,7 +260,7 @@ assert Path({str(edited)!r}).exists()
             token = set_session_cwd(str(tree))
             try:
                 command, env, cwd = _stdio_launch({"command":sys.executable, "env":{
-                    "HARNESS_OMO_HOME": str(self.home), "HARNESS_OMO_BIN": str(self.binary)}})
+                    "AXIOS_OMO_HOME": str(self.home), "AXIOS_OMO_BIN": str(self.binary)}})
             finally:
                 reset_session_cwd(token)
             self.assertEqual(Path(cwd), tree)
@@ -350,7 +350,7 @@ assert Path({str(edited)!r}).exists()
         servers = [c for c in calls if c[:3] == ["config", "set", "mcp_servers.demo"]]
         entry = json.loads(servers[0][3])
         self.assertEqual(entry["args"][1:], [str(ext / "server.py"), str(runtime / "control")])
-        self.assertEqual((entry["env"]["DEMO_ROOT"], entry["env"]["HARNESS_ROOT"]), ("/data", str(setup_hermes.ROOT)))
+        self.assertEqual((entry["env"]["DEMO_ROOT"], entry["env"]["AXIOS_ROOT"]), ("/data", str(setup_hermes.ROOT)))
 
     def test_strict_workspace_extension_refuses_unbound_chat(self):
         with patch.object(setup_hermes, "EXTENSIONS", self.fake_extension(self.root / "runtime")):
@@ -367,7 +367,7 @@ assert Path({str(edited)!r}).exists()
         install = self.root / "launcher"
         install.mkdir()
         root = Path(server.__file__).resolve().parents[1]
-        for name in ("hermes", "harness/__init__.py", "harness/setup_hermes.py", "harness/workspace.py"):
+        for name in ("hermes", "axios/__init__.py", "axios/setup_hermes.py", "axios/workspace.py"):
             (install / name).parent.mkdir(exist_ok=True)
             shutil.copy2(root / name, install / name)
         cli_dir = self.root / "bin"

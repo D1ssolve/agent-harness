@@ -248,7 +248,7 @@ def record(ledger, family, post, kw):
 
 def summary(ledger):
     if ledger is None:
-        return "Учёт токенов Hermes выключен. Включите HARNESS_HERMES_USAGE=1 и перезапустите Hermes."
+        return "Учёт токенов Hermes выключен. Включите AXIOS_HERMES_USAGE=1 и перезапустите Hermes."
     lines = ["Токены Hermes · локальный журнал · стоимость не рассчитывается.",
              "Исполнитель и ревьюер контроллера сюда не входят и учитываются отдельно."]
     if not ledger.exists():
@@ -351,7 +351,7 @@ def handle_skill_search(args, **_):
 
 def register(ctx):
     ctx.register_tool(name="skill_search", toolset="skills", schema=SKILL_SEARCH_SCHEMA, handler=handle_skill_search)
-    usage_enabled = os.environ.get("HARNESS_HERMES_USAGE") == "1"
+    usage_enabled = os.environ.get("AXIOS_HERMES_USAGE") == "1"
 
     def ledger():
         from hermes_constants import get_hermes_home

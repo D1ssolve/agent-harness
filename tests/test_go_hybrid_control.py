@@ -1,7 +1,7 @@
 import shutil
 import unittest
 
-from harness.evaluation.go_hybrid_control import rehearse
+from axios.evaluation.go_hybrid_control import rehearse
 
 
 @unittest.skipUnless(shutil.which("go"), "Go SDK required for calibration")

@@ -2,7 +2,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from harness.omo import workflows
+from axios.omo import workflows
 
 
 class WorkflowPolicyTests(unittest.TestCase):

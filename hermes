@@ -1,2 +1,2 @@
 #!/bin/sh
-exec python3 -I "$(dirname "$0")/harness/setup_hermes.py" chat "$@"
+exec python3 -I "$(dirname "$0")/axios/setup_hermes.py" chat "$@"
