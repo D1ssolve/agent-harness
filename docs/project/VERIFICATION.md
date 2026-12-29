@@ -13,7 +13,7 @@ Use Python 3.11+ and Git from a trusted Axiom checkout on Linux or macOS. Run th
 ```sh
 set -eu
 umask 077
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/axiom.XXXXXXXX")
 repo="$work/source"
 git init -q "$repo"
 git -C "$repo" config core.hooksPath /dev/null

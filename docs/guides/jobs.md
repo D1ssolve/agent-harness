@@ -9,7 +9,7 @@ Use `run` when Axiom should start an operator-provisioned job. If you already ha
 From the Axiom source checkout, with Python 3.11+, Git and a working Go SDK on PATH, create a disposable arithmetic project. The fixture uses a deterministic local editor and review command. It checks a Go function whose original body subtracts instead of adding.
 
 ```sh
-control=$(mktemp -d)
+control=$(mktemp -d "${TMPDIR:-/tmp}/axiom.XXXXXXXX")
 python3 -I harness/controller/demo.py --control "$control" --name sum
 python3 -m axiom run sum --control "$control" --request-id first-sum
 ```
