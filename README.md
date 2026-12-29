@@ -2,14 +2,29 @@
 
 **Verify a change against explicit invariants, with or without a coding agent.** Run a registered workflow, submit an existing commit or patch, or compare controls offline. The controller checks a pinned candidate and returns a decision with evidence.
 
-**0.2.0** · [Run a complete example](docs/project/VERIFICATION.md) · [P&ID](docs/architecture/PID.md) · [Example profile](examples/verification/pages.json) · [Release notes](CHANGELOG.md)
+**1.0.0** · [Run a complete example](docs/project/VERIFICATION.md) · [P&ID](docs/architecture/PID.md) · [Example profile](examples/verification/pages.json) · [Release notes](CHANGELOG.md)
+
+Run from a trusted checkout on Linux or macOS with Python 3.11+ and Git. The demo needs no API keys, Docker or agent account.
 
 ```sh
-python3 -m axiom --version
+python3 -m axiom demo
 python3 -m axiom evaluate interlocks
 ```
 
-After installing this checkout, use `axiom`. Existing profiles keep v1 receipts. Add a verification policy to opt into v2.
+The demo rejects a plausible patch that loses the final partial page, passes a counterexample into the next search step, then verifies and audits the corrected commit. Look for `"passed": true`.
+
+| Task | Command |
+| --- | --- |
+| Draft a contract from a requirements document | `axiom spec spec.md` |
+| Check an operator policy and its dependencies | `axiom preflight --profile FILE` and `axiom graph --profile FILE` |
+| Check a commit or Git patch from any tool | `axiom verify` |
+| Validate a new check against a known defect and a reference | `axiom calibrate` |
+| Check a private receipt against current inputs | `axiom audit` |
+| Start a registered job or compare controls | `axiom run` and `axiom evaluate` |
+
+Install with `python3 -m pip install .` inside a fresh virtual environment. Use `axiom` as the CLI. Read the [operator guide](docs/project/VERIFICATION.md) before running untrusted code. Existing jobs without verification produce v1 receipts. External verification uses v2.
+
+## Optional agent integrations
 
 **Current integration:** Hermes Agent as a chat interface and Oh My OpenAgent (OmO) as the native coding executor. A first registered Codex CLI adapter passed mock/controller tests and [one live public wtui task](docs/evaluations/codex-wtui-live.json) with independent Docker verification. Registered direct Claude Code and OpenCode V2 adapters are available for configured jobs; controller fixtures pass. [A live OpenCode/oMLX trial](docs/evaluations/opencode-omlx-wtui-live.json) completed but the independent Docker gate rejected the local-model patch; Claude live validation is pending. [Executor and workflow roadmap](docs/project/ROADMAP.md#executor-and-workflow-direction).
 
@@ -17,7 +32,7 @@ After installing this checkout, use `axiom`. Existing profiles keep v1 receipts.
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab.svg)
 
-English · [Русский](README.ru.md) · [Watch demo](#demo) · [Quick start](#quick-start) · [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
+English · [Русский](README.ru.md) · [Watch demo](#demo) · [Quick start](#quick-start-with-hermes) · [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
 
 ## Demo
 
@@ -35,7 +50,7 @@ Prefer a bounded direct run without mandatory delegation; native delegation rema
 
 ## What you get
 
-- **Patch verification, not just an AI code review:** the controller can require builds, tests, and a separate review, then records which checks passed against an exact commit SHA.
+- **Patch verification** — the controller can require builds, tests, and a separate review, then records which checks passed against an exact commit SHA.
 - **Docker sandbox for verification:** in a registered cloud job, the model proposes a patch without tools; Docker checks a read-only copy of the candidate without network access. [Configure this mode](https://github.com/D1ssolve/agent-harness/blob/4bf7b30a99b8fc561b2092f17a9c78944e7ff352/docs/project/TASK_CONTRACT.md#проверки-предложения-в-docker-desktop).
 - **Git worktree integration:** work in a selected checkout or use a separate copy for isolated acceptance. In a selected worktree, `checked` reports what ran; it does not imply an `accepted` commit.
 
@@ -53,7 +68,7 @@ You → Hermes (chat + memory + skills)
                           status and SHA → Hermes → you
 ```
 
-## Prerequisites
+## Prerequisites for Hermes and OmO
 
 - macOS or Linux (the controller uses POSIX `flock` and process groups).
 - Python 3.11+ (Hermes v0.23.6 itself supports 3.11–3.14) and Git.
@@ -63,7 +78,7 @@ You → Hermes (chat + memory + skills)
 
 The package itself has no third-party dependencies.
 
-## Quick start
+## Quick start with Hermes
 
 ```sh
 git clone https://github.com/D1ssolve/agent-harness.git ~/dev/axiom

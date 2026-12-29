@@ -122,7 +122,7 @@ class VerificationTests(unittest.TestCase):
 
     def test_critical_requires_isolation_and_operator(self):
         self.rules["invariants"][0]["risk"] = "critical"
-        args = ("preflight", "--profile", str(self.profile), "--trust-host")
+        args = ("preflight", "--profile", str(self.profile))
         code, report = self.invoke(*args)
         self.assertEqual(code, 1)
         self.assertIn("isolation_required", report["issues"])
@@ -197,7 +197,7 @@ Path('answer').write_text(examples[0]['example']['expected'] if examples else 'w
         self.assertEqual(result["run_id"], self.invoke(*args)[1]["run_id"])
 
     def test_graph_connects_rule_and_gate_without_commands(self):
-        code, graph = self.invoke("graph", "--profile", str(self.profile), "--trust-host")
+        code, graph = self.invoke("graph", "--profile", str(self.profile))
         self.assertEqual(code, 0)
         nodes = {x["@id"]: x for x in graph["@graph"]}
         rule = next(x for x in nodes.values() if x["@type"] == "Invariant")
@@ -239,3 +239,124 @@ Path('answer').write_text(examples[0]['example']['expected'] if examples else 'w
         root = Path(__file__).resolve().parents[1]
         version = subprocess.check_output([sys.executable, "-m", "axiom", "--version"], cwd=root, text=True)
         self.assertEqual(version.strip(), axiom.__version__)
+
+    def audit(self, sha=None, patch=None):
+        args = ["audit", "--profile", str(self.profile), "--receipt", str(self.output / "receipt.json"),
+                "--base", self.base]
+        args.extend(["--patch", str(patch)] if patch else ["--candidate", sha or self.good])
+        return self.invoke(*args)
+
+    def test_audit_is_offline_and_detects_stale_candidate_or_policy(self):
+        code, receipt = self.verify()
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(json.loads((self.output / "receipt.json").read_text()), receipt)
+        with mock.patch.object(loop, "run", side_effect=AssertionError):
+            self.assertEqual(self.audit()[1]["decision"], "consistent")
+            self.assertEqual(self.audit("a"*40)[1]["reason"], "stale_candidate")
+            self.data["step_seconds"] = 20
+            self.assertEqual(self.audit()[1]["reason"], "stale_policy")
+
+    def test_audit_rejects_missing_or_inconsistent_evidence(self):
+        _, receipt = self.verify()
+        from copy import deepcopy
+        for edit in (lambda a: a["checks"].pop(), lambda a: a.update(invariants=[]),
+                     lambda a: a.update(changed_paths=["unexpected"]), lambda a: a.update(candidate_sha=self.base)):
+            changed = deepcopy(receipt)
+            edit(changed["attempts"][0])
+            (self.output / "receipt.json").write_text(json.dumps(changed))
+            self.assertEqual(self.audit()[0], 1)
+        self.verify(self.commit("wrong"))
+        self.assertEqual(self.audit()[1]["reason"], "not_accepted")
+
+    def test_audit_binds_exact_patch(self):
+        patch = self.root / "change.patch"
+        patch.write_bytes(subprocess.check_output(["git", "diff", self.base, self.good], cwd=self.repo))
+        self.assertEqual(self.verify(patch=patch)[0], 0)
+        self.assertEqual(self.audit(patch=patch)[0], 0)
+        patch.write_bytes(patch.read_bytes() + b"\n")
+        self.assertEqual(self.audit(patch=patch)[1]["reason"], "stale_candidate")
+
+    def test_missing_criterion_and_path_coverage_refused(self):
+        self.spec["criteria"].append("second requirement")
+        self.assertEqual(self.verify()[1]["reason"], "uncovered_criterion")
+        self.spec["criteria"].pop()
+        self.data["allowed_paths"].append("untested")
+        self.rules["invariants"][0]["paths"] = ["answer"]
+        self.assertEqual(self.verify()[1]["reason"], "uncovered_path")
+
+    def test_demo_includes_rejection_repair_and_audit(self):
+        code, r = self.invoke("demo")
+        self.assertEqual(code, 0, r)
+        self.assertEqual(r["trials"][0]["checks"]["held-out"], "exit_1")
+        self.assertEqual(r["trials"][-1]["audit"], "consistent")
+
+    def test_synthesis_never_pulls_a_candidate_past_budget(self):
+        from harness.synthesis import refine
+        def stream():
+            yield 0
+            raise AssertionError("extra generation")
+        result = refine(stream(), lambda k, n: False, lambda k: 1, limit=1)
+        self.assertEqual((result.status, result.attempts), ("budget", 1))
+
+    def test_registry_shared_rules_are_pinned_and_cannot_be_masked(self):
+        import hashlib
+        registry = self.root / "registry.json"
+        registry.write_text(json.dumps({"invariants": [
+            {"id": "PROJECT", "description": "Always preserve answer", "paths": ["answer"], "check": "behavior"},
+            {"id": "OTHER", "paths": ["different"], "check": "elsewhere", "risk": "critical"}]}))
+        digest = hashlib.sha256(registry.read_bytes()).hexdigest()
+        self.rules["registry"] = {"path": str(registry), "sha256": digest}
+        code, receipt = self.verify()
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(receipt["registry_sha256"], digest)
+        self.assertEqual([x["id"] for x in receipt["attempts"][0]["invariants"]], ["INV-1", "PROJECT"])
+        self.rules["invariants"][0]["id"] = "PROJECT"
+        self.assertEqual(self.verify()[1]["reason"], "registry_shadowing")
+        registry.write_text("{}")
+        self.assertEqual(self.verify()[1]["reason"], "registry_mismatch")
+
+    def test_calibration_does_not_count_crashes_or_weak_checks(self):
+        bad = self.commit("wrong")
+        def run(i):
+            return self.invoke("calibrate", "--repo", str(self.repo), "--profile", str(self.profile),
+                               "--base", self.base, "--bad", bad, "--good", self.good, "--trust-host",
+                               "--expect-failure", "behavior", "--output", str(self.root / str(i)))
+        self.assertEqual(run(1)[0], 0)
+        self.data["gates"] = [command("behavior", "pass")]
+        self.assertEqual(run(2)[0], 1)
+        self.data["gates"] = [command("behavior", "raise SystemExit(3)")]
+        self.assertEqual(run(3)[0], 1)
+        self.assertEqual(self.verify()[1]["attempts"][0]["checks"][0]["status"], "unknown")
+
+    def test_counterexample_contains_only_approved_observation(self):
+        self.rules["invariants"][0]["example"]["observations"] = {"exit_1": "duplicate", "exit_2": "unused"}
+        receipt = self.verify(self.commit("wrong"))[1]
+        self.assertEqual(receipt["counterexamples"][0]["example"]["actual"], "duplicate")
+        self.assertNotIn("unused", json.dumps(receipt))
+
+    def test_critical_requires_distinct_mandatory_checks(self):
+        self.rules.update(risk="critical", suite_id="suite",
+                          review={"spec_sha256": verification.digest(self.spec), "cases": [
+                              {"id": "INV-1", "interpretation": "trust delivery", "scenario": "replay",
+                               "resolution": "resolved"}]})
+        self.data.update(isolation="docker", docker_verifier={"image_id": "sha256:"+"a"*64, "context": "default"})
+        args = ("preflight", "--profile", str(self.profile))
+        self.assertIn("distinct_acceptance_and_mutation_required", self.invoke(*args)[1]["issues"])
+        self.data["gates"].append(command("mutation", "pass"))
+        self.rules.update(acceptance_check="behavior", mutation_check="mutation")
+        self.rules["approval_sha256"] = self.invoke(*args)[1]["approval_sha256"]
+        self.assertEqual(self.invoke(*args)[0], 0)
+
+    def test_inheritance_respects_directory_boundary(self):
+        import hashlib
+        self.data["allowed_paths"] = ["src/file", "src-copy/file"]
+        registry = self.root / "shared.json"
+        registry.write_text(json.dumps({"invariants": [
+            {"id": "SRC", "check": "behavior", "paths": ["src/**"], "risk": "advanced"}]}))
+        self.rules["registry"] = {"path": str(registry), "sha256": hashlib.sha256(registry.read_bytes()).hexdigest()}
+        job = dict(self.data, routes=[command("edit", "pass")], max_attempts=1, total_seconds=30, step_seconds=10)
+        p = server.policy(job)
+        loop._validate(p)
+        self.assertEqual(verification.level(p.verification), "advanced")
+        self.assertEqual(p.verification["invariants"][1]["paths"], ["src/file"])
+        self.assertIn("spec_review_required", verification.admission(p)["issues"])

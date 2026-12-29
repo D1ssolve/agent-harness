@@ -33,7 +33,9 @@ def smt(k):
 
 
 def lean(k):
-    return f"""theorem minimal_pages (n : Nat) :
+    return f"""import Std
+
+theorem minimal_pages (n : Nat) :
     n ≤ 4 * ((n + {k}) / 4) ∧
     ((n + {k}) / 4 = 0 ∨ 4 * ((n + {k}) / 4 - 1) < n) := by
   omega

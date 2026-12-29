@@ -1027,9 +1027,7 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
                 return _finish(folder, state, "exhausted", verdict, policy=p)
             if p.verification is not None:
                 _event(folder, state, "scope", files=sorted(matched))
-            checks = ([("gate", gate, True) for gate in p.gates]
-                      + [("gate", rule.gate, not matched.isdisjoint(rule.paths)) for rule in p.conditional_gates]
-                      + [("review", p.reviewer, True)])
+            checks = verification.check_plan(p, matched)
             for i, (role, check, required) in enumerate(checks):
                 if not required:
                     _event(folder, state, "gate_skipped", name=check.name, result="not_applicable")
@@ -1061,7 +1059,7 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
                         finding=(event.get("metrics") or {}).get("review_finding")))
                     if feedback and p.verification is not None:
                         examples = state.setdefault("counterexamples", [])
-                        for row in verification.failures(p.verification, matched, check.name):
+                        for row in verification.failures(p.verification, matched, check.name, verdict):
                             if row not in examples:
                                 examples.append(row)
                     verdict = f"{role}/{check.name}/{verdict}"

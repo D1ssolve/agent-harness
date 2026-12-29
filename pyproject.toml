@@ -1,6 +1,6 @@
 [project]
 name = "axiom-engineering"
-version = "0.2.0"
+version = "1.0.0"
 description = "Axiom — invariant-driven verification of code changes"
 readme = "README.md"
 license = "MIT"

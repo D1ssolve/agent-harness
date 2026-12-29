@@ -14,8 +14,8 @@ from harness import __version__, server, verification
 from harness.controller import loop
 
 
-def read_json(path):
-    raw = loop._read_bounded(path, 1024 * 1024)
+def read_json(path, limit=1024 * 1024):
+    raw = loop._read_bounded(path, limit)
     if not raw:
         raise ValueError("invalid_input_file")
     return json.loads(raw, object_pairs_hook=loop._unique_keys)
@@ -26,7 +26,10 @@ def import_spec(path):
     if path.suffix.lower() == ".json":
         spec = read_json(path)
     else:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        raw = loop._read_bounded(path, 1024 * 1024)
+        if not raw:
+            raise ValueError("invalid_input_file")
+        lines = raw.decode("utf-8").splitlines()
         criteria = []
         title = None
         fence = None
@@ -52,23 +55,24 @@ def external_policy(args, external):
             "isolation", "docker_verifier", "runtimes", "step_seconds", "total_seconds"}
     if not isinstance(data, dict) or set(data) - keys or not data.get("verification"):
         raise ValueError("invalid_external_profile")
-    if data.get("isolation", "none") == "none" and not args.trust_host:
+    if data.get("isolation", "none") == "none" and args.mode in ("verify", "calibrate") and not args.trust_host:
         raise ValueError("explicit_host_trust_required")
+    for field in ("step_seconds", "total_seconds"):
+        if field in data and type(data[field]) not in (int, float):
+            raise ValueError("invalid_deadline")
     if not verification._strings(data["allowed_paths"]):
         raise ValueError("invalid_scope")
     for cmd in [*data["gates"], data["reviewer"]]:
         if (set(cmd) != {"name", "argv"} or not isinstance(cmd["argv"], list)
                 or not all(isinstance(x, str) for x in cmd["argv"])):
             raise ValueError("invalid_command")
-    return server.policy({"step_seconds": 60, "total_seconds": 300, **data,
+    return server.policy({"step_seconds": 60, "total_seconds": 300, **data, "repo": getattr(args, "repo", None),
                           "max_attempts": 1, "routes": [{"name": "external", "argv": [sys.executable]}]},
                          external=external)
 
 
-def verify(args):
-    repo = args.repo.resolve(strict=True)
-    if args.profile.resolve().is_relative_to(repo):
-        raise ValueError("profile_must_be_outside_repository")
+def candidate_policy(args):
+    patch = None
     ext = {"base": args.base}
     if args.patch:
         patch = loop._read_bounded(args.patch, 8 * 1024 * 1024)
@@ -79,6 +83,17 @@ def verify(args):
         ext["candidate"] = args.candidate
     policy = external_policy(args, ext)
     loop._validate(policy)
+    return policy, patch
+
+
+def verify(args, *, policy=None):
+    repo = args.repo.resolve(strict=True)
+    if args.profile.resolve().is_relative_to(repo):
+        raise ValueError("profile_must_be_outside_repository")
+    if policy is None:
+        policy, patch = candidate_policy(args)
+    else:
+        patch = None
     root = args.output.resolve()
     if root.is_relative_to(repo) or repo.is_relative_to(root):
         raise ValueError("output_must_be_disjoint")
@@ -86,7 +101,48 @@ def verify(args):
     if args.patch:
         (root / "candidate.patch").write_bytes(patch)
     state = loop.run(repo, root / "run", policy)
-    return state["verification_receipt"]
+    receipt = state["verification_receipt"]
+    if receipt["decision"] == "accepted":
+        verification.audit(policy, receipt)
+    temporary = root / ".receipt.tmp"
+    with temporary.open("x", encoding="utf-8") as output:
+        json.dump(receipt, output, indent=2, allow_nan=False)
+    temporary.replace(root / "receipt.json")
+    return receipt
+
+
+def calibrate(args):
+    """Run a known failing and a known good SHA against one immutable verification plan."""
+    from dataclasses import replace
+    if args.bad == args.good:
+        raise ValueError("identical_controls")
+    root = args.output.resolve()
+    repo = args.repo.resolve(strict=True)
+    if root.is_relative_to(repo) or repo.is_relative_to(root):
+        raise ValueError("output_must_be_disjoint")
+    data = vars(args)
+    bad = argparse.Namespace(**data, candidate=args.bad, patch=None)
+    bad.output = root / "negative"
+    good = argparse.Namespace(**data, candidate=args.good, patch=None)
+    good.output = root / "positive"
+    policy, _ = candidate_policy(bad)
+    if args.expect_failure not in {r["check"] for r in policy.verification["invariants"]}:
+        raise ValueError("unknown_control_gate")
+    positive = replace(policy, external={"base": args.base, "candidate": args.good})
+    loop._validate(positive)
+    root.mkdir(mode=0o700, parents=True, exist_ok=False)
+    negative = verify(bad, policy=policy)
+    reference = verify(good, policy=positive)
+    def observed(receipt):
+        return next((c["result"] for a in receipt["attempts"] for c in a["checks"]
+                     if c["name"] == args.expect_failure), "not_run")
+    # Only a specific assertion violation qualifies. A generic sandbox error is inconclusive.
+    passed = (negative["decision"] == "exhausted" and observed(negative) == "exit_1"
+              and reference["decision"] == "accepted" and observed(reference) == "pass"
+              and all(any(r["check"] == args.expect_failure for r in attempt["invariants"])
+                      for receipt in (negative, reference) for attempt in receipt["attempts"]))
+    return {"passed": passed, "check": args.expect_failure, "negative": observed(negative),
+            "positive": observed(reference), "verification_sha256": verification.approval(policy)}
 
 
 def managed(args):
@@ -107,6 +163,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="axiom", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
     modes = parser.add_subparsers(dest="mode", required=True)
+    modes.add_parser("demo", help="repair and verify a trusted fixture without any model or network")
     modes.add_parser("evaluate", help="evaluation corpus and registered comparisons")
     spec = modes.add_parser("spec", help="inspect a JSON spec or draft one from Markdown")
     spec.add_argument("document", type=Path)
@@ -114,20 +171,36 @@ def main(argv=None):
     run.add_argument("job")
     run.add_argument("--control", type=Path, required=True)
     run.add_argument("--request-id")
-    for mode in ("preflight", "graph", "verify"):
-        command = modes.add_parser(mode)
+    for mode, help_text in {
+        "preflight": "validate a policy and report required approvals",
+        "graph": "export the policy as JSON-LD",
+        "verify": "check a commit or patch without calling an executor",
+        "calibrate": "require a known violation and a passing reference for a gate",
+        "audit": "compare a trusted receipt with the expected change and current policy",
+    }.items():
+        command = modes.add_parser(mode, help=help_text)
         command.add_argument("--profile", required=True, type=Path)
-        command.add_argument("--trust-host", action="store_true", help="allow unsandboxed trusted commands")
-        if mode == "verify":
+        if mode in ("verify", "calibrate"):
+            command.add_argument("--trust-host", action="store_true", help="allow unsandboxed trusted commands")
             command.add_argument("--repo", required=True, type=Path)
-            command.add_argument("--base", required=True)
             command.add_argument("--output", required=True, type=Path, help="new private run directory")
+        if mode == "calibrate":
+            for key in ("base", "bad", "good", "expect-failure"):
+                command.add_argument("--" + key, required=True)
+        if mode == "audit":
+            command.add_argument("--receipt", required=True, type=Path)
+        if mode in ("verify", "audit"):
+            command.add_argument("--base", required=True)
             source = command.add_mutually_exclusive_group(required=True)
             source.add_argument("--candidate")
             source.add_argument("--patch", type=Path)
     args = parser.parse_args(argv)
     try:
-        if args.mode == "spec":
+        if args.mode == "demo":
+            from harness.demo import run as demo
+            result = demo()
+            ok = result["passed"]
+        elif args.mode == "spec":
             result = import_spec(args.document)
             ok = not any(x["category"] == "unresolved" for x in result["findings"])
         elif args.mode in ("preflight", "graph"):
@@ -137,6 +210,18 @@ def main(argv=None):
             ok = not result["issues"]
             if args.mode == "graph":
                 result = verification.graph(p)
+        elif args.mode == "calibrate":
+            result = calibrate(args)
+            ok = result["passed"]
+        elif args.mode == "audit":
+            p, _ = candidate_policy(args)
+            receipt = read_json(args.receipt, 16 * 1024 * 1024)
+            try:
+                result = verification.audit(p, receipt)
+                ok = True
+            except ValueError as exc:
+                result = {"decision": "inconsistent", "reason": str(exc)}
+                ok = False
         elif args.mode == "run":
             result = managed(args)
             ok = result["status"] == "accepted"

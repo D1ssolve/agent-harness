@@ -1,5 +1,6 @@
 """Finite counterexample-guided search. Only trusted operator code supplies callbacks."""
 from dataclasses import dataclass
+from itertools import islice
 
 
 @dataclass(frozen=True)
@@ -15,16 +16,14 @@ def refine(candidates, accepts, refute, *, examples=(), limit=32):
     if type(limit) is not int or limit < 1:
         raise ValueError("invalid_limit")
     examples = tuple(examples)
-    index = -1
-    for index, candidate in enumerate(candidates):
-        if index >= limit:
-            return Result("budget", None, examples, index)
+    attempts = 0
+    for attempts, candidate in enumerate(islice(candidates, limit), 1):
         if not all(accepts(candidate, x) for x in examples):
             continue
         witness = refute(candidate)
         if witness is None:
-            return Result("accepted", candidate, examples, index + 1)
+            return Result("accepted", candidate, examples, attempts)
         if accepts(candidate, witness):
             raise ValueError("invalid_counterexample")
         examples += (witness,)
-    return Result("exhausted", None, examples, index + 1)
+    return Result("budget" if attempts == limit else "exhausted", None, examples, attempts)

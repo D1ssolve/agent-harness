@@ -42,7 +42,8 @@ def policy(data, *, external=None):
             or not all(isinstance(path, str) for path in runtimes)):
         raise ValueError("invalid isolation configuration")
     return loop.Policy(
-        verification=data.get("verification"), external=external,
+        verification=verification.load_registry(data.get("verification"), data["allowed_paths"], data.get("repo")),
+        external=external,
         routes=tuple(command(x, loop.Route) for x in data["routes"]),
         gates=tuple(command(x, loop.Gate) for x in data["gates"]),
         reviewer=command(data["reviewer"], loop.Gate),
@@ -75,7 +76,8 @@ def read_job(control, name, selected=None):
 
     if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
         raise ValueError("invalid job name")
-    data = json.loads((control / "jobs" / (name + ".json")).read_text())
+    data = json.loads((control / "jobs" / (name + ".json")).read_text(),
+                      object_pairs_hook=loop._unique_keys)
     data = profiles.normalize_job(data, control / "executor-profile.json")
     if not Path(data["repo"]).is_absolute():
         raise ValueError("absolute repo required")

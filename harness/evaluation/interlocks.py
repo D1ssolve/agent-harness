@@ -35,4 +35,16 @@ def run():
     ok = all(c["intact"] and c["audit"]["verified"] and
              all(r["control_passed"] and r["verification_receipt"]["version"] == 2
                  for r in c["runs"]) for c in controls)
-    return {"passed": ok, "controls": controls}
+    runs = [row for c in controls for row in c["runs"]]
+    wrong = [row for row in runs if row["configuration"] == "wrong"]
+    right = [row for row in runs if row["configuration"] == "reference"]
+    metrics = {
+        "kind": "deterministic_fixtures", "wrong": len(wrong), "reference": len(right),
+        "visible_only": {"false_accepts": sum(c["audit"]["base_visible"] == "pass" for c in controls),
+                         "false_rejects": sum(c["audit"]["reference_visible"] != "pass" for c in controls)},
+        "controller": {"false_accepts": sum(r["decision"] == "accepted" for r in wrong),
+                       "false_rejects": sum(r["decision"] != "accepted" for r in right)},
+        "elapsed_seconds": round(sum(r["elapsed_seconds"] for r in runs), 3),
+        "interventions": sum(r["interventions"] for r in runs), "tokens": None, "cost": None,
+    }
+    return {"passed": ok, "metrics": metrics, "controls": controls}

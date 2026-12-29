@@ -2,20 +2,27 @@
 
 **Axiom проверяет изменения по заданным инвариантам.** Можно запустить агента, проверить готовый коммит или патч, сравнить варианты на контрольных задачах. Контроллер фиксирует кандидата и возвращает решение с результатами проверок.
 
-**0.2.0** · [Пример от начала до конца](docs/project/VERIFICATION.md) · [Схема P&ID](docs/architecture/PID.md) · [Профиль](examples/verification/pages.json) · [История изменений](CHANGELOG.md)
+**1.0.0** · [Пример от начала до конца](docs/project/VERIFICATION.md) · [Схема P&ID](docs/architecture/PID.md) · [Профиль](examples/verification/pages.json) · [История изменений](CHANGELOG.md)
+
+Для первого запуска из доверенной копии нужны Python 3.11+ и Git на Linux или macOS. Демо работает локально без модели, API-ключей и Docker.
 
 ```sh
-python3 -m axiom --version
+python3 -m axiom demo
 python3 -m axiom evaluate interlocks
 ```
 
-После установки используй `axiom`. Прежние профили сохраняют отчёт v1. Для перехода на v2 добавь раздел `verification`.
+В демо первый патч теряет неполную страницу. Контроллер отклоняет его, возвращает контрпример, проверяет исправление и сверяет отчёт. Итог успешной демонстрации — `"passed": true`.
 
-- `axiom spec spec.md` выделяет критерии и предлагает спорные трактовки для разбора.
+Установка в новом виртуальном окружении — `python3 -m pip install .`. Команда запуска — `axiom`.
+
+- `axiom spec spec.md` извлекает критерии и показывает спорные трактовки.
 - `axiom preflight --profile FILE` проверяет допуск. `axiom graph --profile FILE` строит граф JSON-LD.
 - `axiom run JOB --control DIR --request-id ID` запускает зарегистрированную задачу.
-- `axiom verify --repo DIR --base SHA --candidate SHA --profile FILE --output NEW_DIR` проверяет коммит без запуска исполнителя. Вместо `--candidate SHA` можно передать `--patch FILE`.
-- Для внешних проверок используй отдельный профиль оператора и изоляцию. `--trust-host` разрешает выполнение на хосте и подходит только для доверенного кода.
+- `axiom verify --repo DIR --base SHA --candidate SHA --profile FILE --output NEW_DIR` проверяет коммит без исполнителя. Для патча замени `--candidate SHA` на `--patch FILE`.
+- `axiom calibrate` проверяет тест на паре из дефекта и эталона. `axiom audit` сверяет отчёт с текущим SHA или патчем и правилами.
+- Для внешних изменений используй изоляцию. Флаг `--trust-host` допускает запуск команд на хосте только для доверенного кода. [Руководство](docs/project/VERIFICATION.md) и [23 пункта плана](docs/project/ROADMAP.md).
+
+## Дополнительные интеграции с агентами
 
 **Текущая интеграция:** чат Hermes Agent и нативный исполнитель Oh My OpenAgent (OmO). Первый зарегистрированный адаптер Codex CLI прошёл mock-тесты, тесты контроллера и [один живой прогон на публичном wtui](docs/evaluations/codex-wtui-live.json) с независимой проверкой в Docker. Зарегистрированные direct-адаптеры Claude Code и OpenCode V2 реализованы и проверены на тестовых CLI; [Живой OpenCode/oMLX-прогон](docs/evaluations/opencode-omlx-wtui-live.json) завершился, но независимая проверка в Docker отклонила правку локальной модели; живой прогон Claude ещё предстоит. [Развитие исполнителей и workflow](docs/project/ROADMAP.md#executor-and-workflow-direction).
 
@@ -23,7 +30,7 @@ python3 -m axiom evaluate interlocks
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab.svg)
 
-[English](README.md) · Русский · [Демо](#демо) · [Как начать](#как-начать) · [Архитектура](ARCHITECTURE.md) · [Участие](CONTRIBUTING.md)
+[English](README.md) · Русский · [Демо](#демо) · [Как начать](#как-начать-с-hermes) · [Архитектура](ARCHITECTURE.md) · [Участие](CONTRIBUTING.md)
 
 ## Демо
 
@@ -45,7 +52,7 @@ python3 -m axiom evaluate interlocks
 
 Рабочий интерфейс — чат Hermes. Он хранит память между сессиями и передаёт текстовые запросы, включая фоновый разбор опыта, провайдеру `omo-native`. Провайдер открывает OmO по локальному RPC. OmO выбирает облачную модель и авторизацию из своего профиля. Отдельный ключ для Hermes не требуется.
 
-## Как начать
+## Как начать с Hermes
 
 Требуются Python 3.11+, Git и авторизованный OmO. Нужен также установленный Hermes или [установка через профиль проекта](README.md#prerequisites).
 
