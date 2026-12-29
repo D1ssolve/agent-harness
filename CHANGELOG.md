@@ -1,0 +1,9 @@
+# Axiom
+
+## 0.2.0 · 2026-12-29
+
+* Renamed the project from agent-harness to Axiom. Use the local distribution axiom-agent-harness. Python imports, existing job profiles, the harness entry point and MCP integration remain available. The zsh loader now resolves the checkout from the sourced file. If you move a checkout, update its source line in .zshrc.
+* Added independent commit and patch verification, registered CLI execution and five reproducible mutation controls. No model is required for external verification.
+* Added opt-in v2 policies, risk admission, review cases, checks linked to invariants, JSON-LD export and receipts with explicit evidence gaps. Existing jobs without verification retain the v1 format.
+* Added bounded counterexample feedback, finite synthesis and an example profile with optional Z3 and Lean 4 checks.
+* See the [migration and examples](docs/project/VERIFICATION.md) and [P&ID](docs/architecture/PID.md).

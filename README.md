@@ -1,6 +1,15 @@
-# agent-harness
+# Axiom
 
-**A configurable verification harness for AI coding agents.** Define a task, choose an executor and checks, and get a patch tied to evidence or a clear reason it was rejected.
+**Verify a change against explicit invariants, with or without a coding agent.** Run a registered workflow, submit an existing commit or patch, or compare controls offline. The controller checks a pinned candidate and returns a decision with evidence.
+
+**0.2.0** · [Run a complete example](docs/project/VERIFICATION.md) · [P&ID](docs/architecture/PID.md) · [Example profile](examples/verification/pages.json) · [Release notes](CHANGELOG.md)
+
+```sh
+python3 -m harness --version
+python3 -m harness evaluate interlocks
+```
+
+After installing this checkout, use `axiom` or `harness`. Existing profiles keep v1 receipts. Add a verification policy to opt into v2.
 
 **Current integration:** Hermes Agent as a chat interface and Oh My OpenAgent (OmO) as the native coding executor. A first registered Codex CLI adapter passed mock/controller tests and [one live public wtui task](docs/evaluations/codex-wtui-live.json) with independent Docker verification. Registered direct Claude Code and OpenCode V2 adapters are available for configured jobs; controller fixtures pass. [A live OpenCode/oMLX trial](docs/evaluations/opencode-omlx-wtui-live.json) completed but the independent Docker gate rejected the local-model patch; Claude live validation is pending. [Executor and workflow roadmap](docs/project/ROADMAP.md#executor-and-workflow-direction).
 
@@ -12,7 +21,7 @@ English · [Русский](README.ru.md) · [Watch demo](#demo) · [Quick start
 
 ## Demo
 
-[![Watch the 40-second agent-harness walkthrough: Hermes request, Docker verification, and accepted commit](docs/assets/agent-harness-demo-cover.jpg)](docs/assets/agent-harness-demo-ru.mp4?raw=true)
+[![Watch the 40-second Axiom walkthrough: Hermes request, Docker verification, and accepted commit](docs/assets/agent-harness-demo-cover.jpg)](docs/assets/agent-harness-demo-ru.mp4?raw=true)
 
 [Watch the 40-second walkthrough (Russian captions, MP4)](docs/assets/agent-harness-demo-ru.mp4?raw=true) · [Read the live cloud + Docker verification report](https://github.com/D1ssolve/agent-harness/blob/4bf7b30a99b8fc561b2092f17a9c78944e7ff352/docs/evaluations/cloud-docker-mvp.md)
 
@@ -57,8 +66,8 @@ The package itself has no third-party dependencies.
 ## Quick start
 
 ```sh
-git clone https://github.com/D1ssolve/agent-harness.git ~/dev/agent-harness
-cd ~/dev/agent-harness
+git clone https://github.com/D1ssolve/agent-harness.git ~/dev/axiom
+cd ~/dev/axiom
 python3 -I harness/setup_hermes.py connect-omo   # private Hermes profile in .runtime/
 ./hermes
 ```
@@ -79,7 +88,7 @@ The plain chat uses an OmO session without file tools. An engineering call gives
 To make `hermes` open the chat from any folder in Terminal and IDE terminals, run once in zsh:
 
 ```zsh
-source ~/dev/agent-harness/wtui-hermes.zsh --install
+source ~/dev/axiom/wtui-hermes.zsh --install
 ```
 
 This defines the function now and appends a loader to `.zshrc` (backing it up first). Use `hermes` for a new chat or `hermes --continue` to resume. Service subcommands such as `hermes doctor` call the installed CLI.

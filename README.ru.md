@@ -1,6 +1,21 @@
-# agent-harness
+# Axiom
 
-**Настраиваемый harness для проверки правок AI-агентов.** Задай цель, выбери исполнителя и проверки, получи правку с доказательствами либо причину отказа.
+**Axiom проверяет изменения по заданным инвариантам.** Можно запустить агента, проверить готовый коммит или патч, сравнить варианты на контрольных задачах. Контроллер фиксирует кандидата и возвращает решение с результатами проверок.
+
+**0.2.0** · [Пример от начала до конца](docs/project/VERIFICATION.md) · [Схема P&ID](docs/architecture/PID.md) · [Профиль](examples/verification/pages.json) · [История изменений](CHANGELOG.md)
+
+```sh
+python3 -m harness --version
+python3 -m harness evaluate interlocks
+```
+
+После установки доступны команды `axiom` и `harness`. Прежние профили сохраняют отчёт v1. Для перехода на v2 добавь раздел `verification`.
+
+- `axiom spec spec.md` выделяет критерии и предлагает спорные трактовки для разбора.
+- `axiom preflight --profile FILE` проверяет допуск. `axiom graph --profile FILE` строит граф JSON-LD.
+- `axiom run JOB --control DIR --request-id ID` запускает зарегистрированную задачу.
+- `axiom verify --repo DIR --base SHA --candidate SHA --profile FILE --output NEW_DIR` проверяет коммит без запуска исполнителя. Вместо `--candidate SHA` можно передать `--patch FILE`.
+- Для внешних проверок используй отдельный профиль оператора и изоляцию. `--trust-host` разрешает выполнение на хосте и подходит только для доверенного кода.
 
 **Текущая интеграция:** чат Hermes Agent и нативный исполнитель Oh My OpenAgent (OmO). Первый зарегистрированный адаптер Codex CLI прошёл mock-тесты, тесты контроллера и [один живой прогон на публичном wtui](docs/evaluations/codex-wtui-live.json) с независимой проверкой в Docker. Зарегистрированные direct-адаптеры Claude Code и OpenCode V2 реализованы и проверены на тестовых CLI; [Живой OpenCode/oMLX-прогон](docs/evaluations/opencode-omlx-wtui-live.json) завершился, но независимая проверка в Docker отклонила правку локальной модели; живой прогон Claude ещё предстоит. [Развитие исполнителей и workflow](docs/project/ROADMAP.md#executor-and-workflow-direction).
 
@@ -35,8 +50,8 @@
 Требуются Python 3.11+, Git и авторизованный OmO. Нужен также установленный Hermes или [установка через профиль проекта](README.md#prerequisites).
 
 ```sh
-git clone https://github.com/D1ssolve/agent-harness.git ~/dev/agent-harness
-cd ~/dev/agent-harness
+git clone https://github.com/D1ssolve/agent-harness.git ~/dev/axiom
+cd ~/dev/axiom
 python3 -I harness/setup_hermes.py connect-omo
 python3 harness/controller/demo.py --name omo-demo --allow-native
 ./hermes
@@ -84,7 +99,7 @@ python3 -I harness/setup_hermes.py extension /path/to/extension [...]
 Чтобы команда `hermes` открывала чат с OmO из любой папки в Terminal и терминале IDE, один раз выполните в zsh:
 
 ```zsh
-source ~/dev/agent-harness/wtui-hermes.zsh --install
+source ~/dev/axiom/wtui-hermes.zsh --install
 ```
 
 Команда сразу подключает функцию и добавляет её загрузку в `.zshrc`, сохранив резервную копию при первом изменении. Введите `hermes` для нового чата или `hermes --continue` для продолжения. Везде используется один профиль Hermes с памятью и OmO. Служебные подкоманды, например `hermes doctor`, вызывают установленный CLI.

@@ -1,4 +1,10 @@
-# Архитектура Hermes и OmO
+# Архитектура Axiom
+
+[Потоки и блокировки P&ID](docs/architecture/PID.md) · [Операторский контракт v2](docs/project/VERIFICATION.md)
+
+Общее ядро в `harness/controller/loop.py` обслуживает зарегистрированные задачи и внешние изменения. `harness/verification.py` проверяет правила, строит граф JSON-LD и связывает результаты с инвариантами. `harness/cli.py` предоставляет независимую точку входа. Внешняя проверка не требует Hermes, OmO или учётной записи модели.
+
+## Интеграция Hermes и OmO
 
 [Актуальная схема lean-процесса и контрольные измерения](docs/evaluations/lean-workflow.md). [Общий контракт исполнителей: Codex CLI, Claude Code и OpenCode V2](docs/project/EXECUTOR_ADAPTERS.md). Bounded direct предпочтителен для ограниченных задач; штатное делегирование OmO не отключается дополнительным глобальным флагом и остаётся под контролем профиля.
 
