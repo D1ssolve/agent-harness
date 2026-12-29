@@ -7,6 +7,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from harness import verification
 from harness.controller.loop import (REVIEW_DIFF_BYTES, check_feedback, native_diagnostic, proposal_replacements,
                                      review_detail, review_location)
 from harness.omo.omo_chat import OmoChatError, ask
@@ -108,6 +109,8 @@ def run(spec, folder=None):
     if "contract" in spec:
         request["criteria"] = spec["contract"]["criteria"]
     if not channel and "worktree_binding" not in spec:
+        if examples := verification.feedback():
+            request["counterexamples"] = examples
         raw_feedback = os.environ.get("HARNESS_CHECK_FEEDBACK", "")
         if 0 < len(raw_feedback) <= 512:
             try:

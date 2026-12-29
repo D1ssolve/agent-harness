@@ -1,9 +1,10 @@
 # Interactive zsh entry point for Terminal and IDE terminals.
+typeset -g AXIOM_ROOT="${${(%):-%x}:A:h}"
 function hermes {
   case ${1-} in
-    chat) shift; "$HOME/dev/agent-harness/hermes" "$@" ;;
+    chat) shift; "$AXIOM_ROOT/hermes" "$@" ;;
     --version|-V) command hermes "$@" ;;
-    ''|-*) "$HOME/dev/agent-harness/hermes" "$@" ;;
+    ''|-*) "$AXIOM_ROOT/hermes" "$@" ;;
     *) command hermes "$@" ;;
   esac
 }
@@ -12,7 +13,7 @@ function hermes {
 if [[ ${1-} == --install ]]; then
   () {
     local rc="${ZDOTDIR:-$HOME}/.zshrc"
-    local loader='source "$HOME/dev/agent-harness/wtui-hermes.zsh"'
+    local loader="source ${(q)AXIOM_ROOT}/wtui-hermes.zsh"
     local backup
     if [[ -f "$rc" ]]; then
       command grep -Fqx -- "$loader" "$rc" && return 0

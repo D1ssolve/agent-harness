@@ -1,0 +1,57 @@
+{
+  "allowed_paths": [
+    "offset.txt"
+  ],
+  "gates": [
+    {
+      "name": "minimal",
+      "argv": [
+        "/usr/bin/python3",
+        "-I",
+        "/opt/axiom/pages.py",
+        "examples"
+      ]
+    }
+  ],
+  "reviewer": {
+    "name": "mutation",
+    "argv": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/axiom/pages.py",
+      "mutation"
+    ]
+  },
+  "verification": {
+    "spec": {
+      "goal": "Paginate nonnegative item counts in groups of four",
+      "criteria": [
+        "Use the minimum number of pages that hold all items"
+      ]
+    },
+    "risk": "advanced",
+    "suite_id": "pages-v1",
+    "invariants": [
+      {
+        "id": "PAGES-1",
+        "criterion": 1,
+        "check": "minimal",
+        "example": {
+          "input": 5,
+          "expected": 2
+        }
+      }
+    ],
+    "review": {
+      "spec_sha256": "2266ccd606d298eba98757125c5446314ebd44b27495e72de21e92ad85556b23",
+      "cases": [
+        {
+          "id": "PAGES-1",
+          "interpretation": "Count complete groups only",
+          "scenario": "Five items require a second page",
+          "resolution": "resolved"
+        }
+      ]
+    }
+  }
+}

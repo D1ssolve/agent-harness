@@ -1,7 +1,7 @@
 [project]
-name = "agent-harness"
-version = "0.1.0"
-description = "Configurable verification harness for AI coding agents"
+name = "axiom-agent-harness"
+version = "0.2.0"
+description = "Axiom — invariant-driven verification of code changes"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE"]
@@ -20,3 +20,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["harness*"]
+
+[project.scripts]
+axiom = "harness.cli:main"
+harness = "harness.cli:main"

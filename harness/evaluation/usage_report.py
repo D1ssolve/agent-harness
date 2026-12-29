@@ -52,7 +52,7 @@ def _receipt_report(path):
             raise ValueError
         data = _mapping(json.loads(raw))
         receipt = _mapping(data.get("verification_receipt")) if "verification_receipt" in data else data
-        if type(receipt.get("version")) is not int or receipt["version"] != 1:
+        if type(receipt.get("version")) is not int or receipt["version"] not in (1, 2):
             raise ValueError
     except (OSError, ValueError, RecursionError):
         return {**scope, "status": "unavailable"}

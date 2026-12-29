@@ -9,6 +9,7 @@ import tempfile
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from harness import verification
 from harness.omo.native import Native, NativeError
 from harness.controller import local_response
 
@@ -221,6 +222,8 @@ def perform(config):
               "previous_check": os.environ.get("HARNESS_FEEDBACK", ""), "response": instruction}
     if exact and anchor:
         fields["selected_fragment"] = config["edit_anchor"]
+    if not review and (examples := verification.feedback()):
+        fields["counterexamples"] = examples
     brief = json.dumps(fields)
     if local_address:
         tokens = {}

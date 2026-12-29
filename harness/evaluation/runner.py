@@ -48,7 +48,7 @@ def _terminal_stage(receipt):
                  if entry["result"] not in ("not_run", "not_applicable")), "candidate")
 
 
-def _run_case(case: Case, root: Path, order=_VARIANTS):
+def _run_case(case: Case, root: Path, order=_VARIANTS, *, verification=None):
     repo = root / "source"
     corpus.export_case(case, repo)
     (root / "home").mkdir()
@@ -75,7 +75,7 @@ def _run_case(case: Case, root: Path, order=_VARIANTS):
         content = candidates[label] + "\n"
         edit = "from pathlib import Path; Path('solution.py').write_text(" + repr(content) + ", encoding='utf-8')"
         policy = loop.Policy((loop.Route(label, (sys.executable, "-I", "-c", edit)),),
-                             (visible, held_out), reviewer, ("solution.py",), **_BUDGET)
+                             (visible, held_out), reviewer, ("solution.py",), verification=verification, **_BUDGET)
         state = loop.run(repo, root / label, policy)
         receipt = state["verification_receipt"]
         outcome = receipt["decision"]
