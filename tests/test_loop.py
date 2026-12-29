@@ -15,7 +15,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from unittest import mock
 
-from harness.controller import isolation
+from harness.controller import isolation, loop
 from harness.controller.loop import (ConditionalGate, CostStop, Gate, Policy, Route, _admit_tokens,
                                     _metering_by_role, _receipt_failure, cancel, native_diagnostic, run, status)
 from test_omo_chat import FAKE
@@ -279,6 +279,38 @@ class LoopTests(unittest.TestCase):
         self.folder = self.root / "deadline"
         s = self.run_job(routes=hung, total_seconds=.8)
         self.assertEqual(s["reason"], "time_budget")
+
+    def test_deadline_during_locked_worktree_creation(self):
+        git = loop._git
+
+        def interrupt(folder, cwd, *args, **kwargs):
+            if args[:2] == ("worktree", "add"):
+                # Reproduce Git's transient lock without relying on checkout speed.
+                git(folder, cwd, "worktree", "add", "--lock", "--reason", "initializing", *args[2:])
+                raise loop.BudgetExpired
+            return git(folder, cwd, *args, **kwargs)
+
+        with mock.patch.object(loop, "_git", interrupt):
+            result = self.run_job()
+        self.assertEqual((result["status"], result["reason"]), ("exhausted", "time_budget"))
+        self.assertIsNone(result["commit"])
+        self.assertEqual(result["allocated"], [])
+        self.assertFalse((self.folder / "attempt-1").exists())
+        self.assertNotIn(b"attempt-1", self.git("worktree", "list", "--porcelain", cwd=self.folder / "clone"))
+        self.assertEqual(self.run_job(), result)
+
+    def test_recovery_respects_unrelated_worktree_locks(self):
+        self.folder = self.folder.resolve()
+        clone = self.folder / "clone"
+        self.folder.mkdir()
+        self.git("clone", "-q", "--no-local", str(self.repo), str(clone))
+        for name, reason in (("check-1-1", "initializing"), ("attempt-1", "operator hold")):
+            self.git("worktree", "add", "--lock", "--reason", reason, "--detach",
+                     str(self.folder / name), "HEAD", cwd=clone)
+        with self.assertRaises(subprocess.CalledProcessError):
+            loop._recover(self.folder, {"allocated": ["attempt-1"]})
+        for name in ("attempt-1", "check-1-1"):
+            self.assertTrue((self.folder / name / "value").is_file())
 
     def test_interrupted_controller_recovers_without_reusing_attempt(self):
         hung = Route("slow", python("import time; time.sleep(60)"))
