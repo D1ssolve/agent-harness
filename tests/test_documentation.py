@@ -1,4 +1,4 @@
-"""Keep the published Axiom entry points and offline walkthrough reproducible."""
+"""Keep the published Axios entry points and offline walkthrough reproducible."""
 import json
 import os
 from pathlib import Path
@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from harness import __version__
+from axios import __version__
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +33,7 @@ class DocumentationTests(unittest.TestCase):
                     self.assertTrue(path.is_relative_to(ROOT) and path.exists(), link)
                     if path in pages:
                         navigation[page].add(path)
-                self.assertNotRegex(prose, r"\bpython3? -m harness(?:\.|\s)")
+                self.assertNotRegex(prose, r"\bpython3? -m axios\.cli\b")
         seen = set()
         queue = [ROOT / "docs/README.md"]
         while queue:
@@ -45,7 +45,7 @@ class DocumentationTests(unittest.TestCase):
         for name in ("README.md", "README.ru.md"):
             body = (ROOT / name).read_text(encoding="utf-8")
             self.assertIn(__version__, body)
-            self.assertIn("python3 -m axiom demo", body)
+            self.assertIn("python3 -m axios demo", body)
             self.assertIn("(docs/README.md)", body)
 
     def test_external_walkthrough(self):

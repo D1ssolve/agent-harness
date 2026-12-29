@@ -1,21 +1,21 @@
-# Use Axiom in CI
+# Use Axios in CI
 
 [Documentation](../README.md) · [Example walkthrough](../project/VERIFICATION.md) · [CI wrapper](../../integrations/ci/verify.sh)
 
-Use an installed copy of Axiom and a trusted runner to check an incoming commit. Keep the operator profile, test runners and wrapper outside the target checkout. Run from the trusted directory. A pipeline that lets an incoming change replace its own test commands cannot provide independent evidence.
+Use an installed copy of Axios and a trusted runner to check an incoming commit. Keep the operator profile, test runners and wrapper outside the target checkout. Run from the trusted directory. A pipeline that lets an incoming change replace its own test commands cannot provide independent evidence.
 
 ## Prepare the runner
 
 | Environment variable | Value supplied by the operator or CI event |
 | --- | --- |
-| `AXIOM_BIN` | Absolute path to the installed `axiom` executable |
+| `AXIOS_BIN` | Absolute path to the installed `axios` executable |
 | `CHECKOUT` | Local Git repository containing both commits and their ancestry |
 | `OPERATOR_PROFILE` | Trusted external [v2 profile](../reference/policy.md) with isolation |
 | `BASE_SHA` | Full base commit ID from the event |
 | `HEAD_SHA` | Full commit ID being considered for promotion |
 | `PRIVATE_DIR` | Existing private writable directory outside the repository |
 
-Export these six variables. Run this command from the trusted Axiom checkout.
+Export these six variables. Run this command from the trusted Axios checkout.
 
 ```sh
 sh integrations/ci/verify.sh
@@ -31,10 +31,10 @@ Only a successful job with a consistent audit for the **current** SHA qualifies 
 - **Docker.** Choose `"isolation": "docker"`. Provide `docker_verifier.context` and `docker_verifier.image_id` using a local trusted image ID of the form `sha256:` followed by 64 lowercase hex digits. Provision tools in advance. Checks see a read-only snapshot at `/work` without Git metadata or network. Write temporary output to `/tmp`.
 - **Host.** The wrapper never passes `--trust-host`. A profile without isolation therefore stops here. Use the [local exercise](../project/VERIFICATION.md) only for trusted inputs.
 
-Do not expose deployment credentials to the checkout or checks. A missing sandbox blocks the job. [Axiom's own CI workflow](../../.github/workflows/ci.yml) tests the implementation across platforms. The wrapper is the component to integrate into your project.
+Do not expose deployment credentials to the checkout or checks. A missing sandbox blocks the job. [Axios's own CI workflow](../../.github/workflows/ci.yml) tests the implementation across platforms. The wrapper is the component to integrate into your project.
 
 ## Boards and external runners
 
-A task board such as Multica can invoke a trusted CI job and record the expected SHA, decision and a private reference to the receipt. It does not need to send credentials or task history to Axiom. The CLI and shell wrapper are available in 1.0.0. A live Multica deployment has not been validated.
+A task board such as Multica can invoke a trusted CI job and record the expected SHA, decision and a private reference to the receipt. It does not need to send credentials or task history to Axios. The CLI and shell wrapper are available in 1.0.0. A live Multica deployment has not been validated.
 
 [.NET report adapter](../../integrations/dotnet/README.md) · [Failure diagnosis](../reference/receipts.md)

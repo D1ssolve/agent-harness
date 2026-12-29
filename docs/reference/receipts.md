@@ -2,7 +2,7 @@
 
 [Documentation](../README.md) · [Git walkthrough](../project/VERIFICATION.md) · [Policy](policy.md)
 
-A verification receipt records one controller decision. For `verify`, read `OUTPUT/receipt.json` and keep the private `OUTPUT/run/` directory. A registered job returns a summary with `run_id` and, when available, `verification_receipt`. Old registered jobs without `verification` produce v1. External verification requires v2.
+A verification receipt records one controller decision. For `verify`, read `OUTPUT/receipt.json` and keep the private `OUTPUT/run/` directory. A registered job returns a summary with `run_id` and, when available, `verification_receipt`. Registered jobs without `verification` produce v1. External verification requires v2.
 
 ## Decide what to do next
 
@@ -47,6 +47,6 @@ The CLI uses `decision` for external verification and `status` for a managed sum
 
 ## Audit boundaries
 
-`axiom audit` accepts a trusted, accepted **external v2** receipt for the installed engine version. It compares supplied identity, policy, scope, isolation and evidence without executing commands or reading the candidate checkout. Success returns `consistent`. It cannot authenticate a forged document or prove the tests were sufficient. Use a trusted artifact store. Recheck the exact revision after changes.
+`axios audit` accepts a trusted, accepted **external v2** receipt for the installed engine version. It compares supplied identity, policy, scope, isolation and evidence without executing commands or reading the candidate checkout. Success returns `consistent`. It cannot authenticate a forged document or prove the tests were sufficient. Use a trusted artifact store. Recheck the exact revision after changes.
 
 [CI enforcement](../integrations/ci.md) · [Managed run recovery](../guides/jobs.md)

@@ -1,4 +1,4 @@
-title = "Axiom gitleaks config"
+title = "Axios gitleaks config"
 
 [extend]
 useDefault = true

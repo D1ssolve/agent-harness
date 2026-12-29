@@ -1,19 +1,17 @@
-# Axiom
+# Axios
 
 [English](README.md) · [Документация](docs/README.md) · [Архитектура](ARCHITECTURE.md) · [История изменений](CHANGELOG.md) · [MIT](LICENSE)
 
-**Axiom проверяет изменения в Git по правилам проекта.** Передай коммит или патч от разработчика или ИИ-агента. Контроллер сверит изменённые файлы с разрешённой областью, запустит обязательные проверки и отдельное ревью. В отчёте будет SHA принятого коммита или причина остановки.
+**Axios проверяет изменения в Git по правилам проекта.** Передай коммит или патч от разработчика или ИИ-агента. Контроллер сверит изменённые файлы с разрешённой областью, запустит обязательные проверки и отдельное ревью. В отчёте будет SHA принятого коммита или причина остановки.
 
-[![CI](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/D1ssolve/agent-harness/actions/workflows/ci.yml) **1.0.0** · Python 3.11+ · Git · Linux и macOS
+[CI](.github/workflows/ci.yml) · **1.0.0** · Python 3.11+ · Git · Linux и macOS
 
 ## Первый запуск
 
-Для демонстрации достаточно Python и Git. После загрузки репозитория она работает без сети, модели, ключей и Docker.
+Для демонстрации достаточно Python и Git. Из корня доверенной копии проекта запусти пример. Он работает без сети, модели, ключей и Docker.
 
 ```sh
-git clone https://github.com/D1ssolve/agent-harness.git axiom
-cd axiom
-python3 -m axiom demo
+python3 -m axios demo
 ```
 
 Первая формула верно распределяет восемь записей по двум страницам. Но для **одной записи она возвращает ноль страниц**. Видимый тест пропускает ошибку. Независимая проверка отклоняет правку и возвращает контрпример `1`. Поиск отбрасывает ещё два варианта и проверяет исправление. В результате ожидается `"passed": true`, у последней попытки — `"audit": "consistent"`.
@@ -28,20 +26,21 @@ python3 -m axiom demo
 | Поручить изменение агенту | [Зарегистрированные задания](docs/guides/jobs.md) · [Codex, Claude Code и OpenCode](docs/integrations/executors.md) |
 | Добавить проверку в CI | [Инструкция для CI](docs/integrations/ci.md) · [Проверки .NET](integrations/dotnet/README.md) |
 | Узнать, какие дефекты пропускают тесты | [Измерения и калибровка](docs/guides/evaluation.md) |
+| Встроить проверку в свой сервис | [Python API](docs/reference/python.md) |
 
 ## Установка команды
 
 В корне репозитория создай отдельное окружение.
 
 ```sh
-python3 -m venv "$HOME/.venvs/axiom"
-. "$HOME/.venvs/axiom/bin/activate"
+python3 -m venv "$HOME/.venvs/axios"
+. "$HOME/.venvs/axios/bin/activate"
 python3 -m pip install .
-axiom --version
-axiom --help
+axios --version
+axios --help
 ```
 
-Имя пакета — `axiom-engineering`, команда — `axiom`. Все [команды CLI](docs/reference/cli.md) можно вызывать и через `python3 -m axiom`. Примеры, скрипт CI и необязательная [интеграция с Hermes](docs/integrations/hermes.md) находятся в репозитории.
+Имя пакета — `axios-engineering`, команда — `axios`. Все [команды CLI](docs/reference/cli.md) можно вызывать и через `python3 -m axios`. Примеры, скрипт CI и необязательная [интеграция с Hermes](docs/integrations/hermes.md) находятся в репозитории.
 
 ## Перед проверкой реального проекта
 

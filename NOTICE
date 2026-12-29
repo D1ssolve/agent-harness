@@ -1,16 +1,15 @@
-Axiom (formerly agent-harness)
+Axios
 Copyright (c) 2026 D1ssolve
 Licensed under the MIT License (see LICENSE).
 
-This repository contains only the harness code. It integrates with two
-third-party programs that the user installs separately:
+Axios includes optional integrations with separately installed software.
 
 - OmO (omo-ai) is distributed under the Sustainable Use License. It is not
   included in this repository and is not redistributed by it. Install it
   yourself and follow its license terms.
 
 - Hermes Agent (NousResearch/hermes-agent) is distributed under the MIT
-  License. It is not vendored here; `harness/setup_hermes.py install` clones
+  License. It is not vendored here; `axios/setup_hermes.py install` clones
   a pinned upstream release into the git-ignored `.runtime/` directory.
 
 The files under integrations/hermes/ are original code written for this

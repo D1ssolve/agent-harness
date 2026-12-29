@@ -1,27 +1,27 @@
-# Axiom CLI
+# Axios CLI
 
 [Documentation](../README.md) · [Working Git example](../project/VERIFICATION.md)
 
-Use `axiom` after installation or `python3 -m axiom` from a trusted checkout. Run `axiom COMMAND --help` to inspect the parser. Values in uppercase below stand for your own inputs.
+Use `axios` after installation or `python3 -m axios` from a trusted checkout. Run `axios COMMAND --help` to inspect the parser. Values in uppercase below stand for your own inputs.
 
 ## Commands
 
 | Invocation | Result |
 | --- | --- |
-| `axiom --version` | Installed engine version |
-| `axiom demo` | Offline search with a rejected candidate, a counterexample and a verified fix |
-| `axiom spec DOCUMENT` | Draft requirements, findings and `spec_sha256` |
-| `axiom preflight --profile FILE` | Admission issues, effective risk and `approval_sha256` |
-| `axiom graph --profile FILE` | JSON-LD links from criteria to invariants and checks |
-| `axiom verify --profile FILE --repo REPO --base BASE --candidate HEAD --output NEW` | One independent decision and a private receipt |
-| `axiom audit --profile FILE --base BASE --candidate HEAD --receipt FILE` | Offline comparison with trusted evidence |
-| `axiom calibrate --profile FILE --repo REPO --base BASE --bad BAD --good GOOD --expect-failure CHECK --output NEW` | Negative and positive controls for a named invariant check |
-| `axiom run JOB --control DIR --request-id KEY` | Wait for a registered job and print its summary and `run_id` |
-| `axiom evaluate --help` | List [evaluation tools](../guides/evaluation.md) |
+| `axios --version` | Installed engine version |
+| `axios demo` | Offline search with a rejected candidate, a counterexample and a verified fix |
+| `axios spec DOCUMENT` | Draft requirements, findings and `spec_sha256` |
+| `axios preflight --profile FILE` | Admission issues, effective risk and `approval_sha256` |
+| `axios graph --profile FILE` | JSON-LD links from criteria to invariants and checks |
+| `axios verify --profile FILE --repo REPO --base BASE --candidate HEAD --output NEW` | One independent decision and a private receipt |
+| `axios audit --profile FILE --base BASE --candidate HEAD --receipt FILE` | Offline comparison with trusted evidence |
+| `axios calibrate --profile FILE --repo REPO --base BASE --bad BAD --good GOOD --expect-failure CHECK --output NEW` | Negative and positive controls for a named invariant check |
+| `axios run JOB --control DIR --request-id KEY` | Wait for a registered job and print its summary and `run_id` |
+| `axios evaluate --help` | List [evaluation tools](../guides/evaluation.md) |
 
 Use exactly one of `--candidate HEAD` and `--patch FILE` for `verify` and `audit`. Only `verify` and `calibrate` take `--trust-host`. This flag is required for an unconfined profile. It grants host execution and cannot satisfy Critical isolation.
 
-`run` accepts an optional request ID. Reuse it for a retransmission of the same job. Choose a fresh key for a new task. Axiom reads `DIR/jobs/JOB.json`. [Managed jobs](../guides/jobs.md) have a different schema from external profiles.
+`run` accepts an optional request ID. Reuse it for a retransmission of the same job. Choose a fresh key for a new task. Axios reads `DIR/jobs/JOB.json`. [Managed jobs](../guides/jobs.md) have a different schema from external profiles.
 
 ## Exit codes
 

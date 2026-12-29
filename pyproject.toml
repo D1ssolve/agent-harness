@@ -1,7 +1,7 @@
 [project]
-name = "axiom-engineering"
+name = "axios-engineering"
 version = "1.0.0"
-description = "Axiom — invariant-driven verification of code changes"
+description = "Axios — invariant-driven verification of code changes"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE"]
@@ -19,7 +19,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["axiom*", "harness*"]
+include = ["axios", "axios.*"]
 
 [project.scripts]
-axiom = "harness.cli:main"
+axios = "axios.cli:main"

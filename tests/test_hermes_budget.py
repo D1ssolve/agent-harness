@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from harness.omo import chat_bridge
-from harness.omo.hermes_budget import HermesBudget, HermesBudgetStop
+from axios.omo import chat_bridge
+from axios.omo.hermes_budget import HermesBudget, HermesBudgetStop
 from test_omo_chat import FAKE
 
 
@@ -26,8 +26,8 @@ class HermesBudgetTests(unittest.TestCase):
         exe = root / "omobin"
         exe.write_text("#!" + sys.executable + "\n" + FAKE)
         exe.chmod(0o700)
-        e = patch.dict(os.environ, HERMES_HOME=str(self.profile), HARNESS_OMO_HOME=str(self.omo),
-                       HARNESS_OMO_BIN=str(exe), HARNESS_HERMES_TOKEN_BUDGET="7")
+        e = patch.dict(os.environ, HERMES_HOME=str(self.profile), AXIOS_OMO_HOME=str(self.omo),
+                       AXIOS_OMO_BIN=str(exe), AXIOS_HERMES_TOKEN_BUDGET="7")
         e.start()
         self.addCleanup(e.stop)
 
@@ -47,7 +47,7 @@ class HermesBudgetTests(unittest.TestCase):
 
     def test_zero_and_bad_configuration_never_send(self):
         for value, failure in (("0", "hermes_budget_exhausted"), ("-1", "hermes_budget_invalid_configuration")):
-            with patch.dict(os.environ, HARNESS_HERMES_TOKEN_BUDGET=value):
+            with patch.dict(os.environ, AXIOS_HERMES_TOKEN_BUDGET=value):
                 with self.assertRaisesRegex(HermesBudgetStop, failure):
                     self.call()
         self.assertEqual(self.prompts(), [])
@@ -63,31 +63,31 @@ class HermesBudgetTests(unittest.TestCase):
         self.assertEqual(self.prompts(), [])
 
     def test_disabled_does_not_create_meter(self):
-        os.environ.pop("HARNESS_HERMES_TOKEN_BUDGET")
+        os.environ.pop("AXIOS_HERMES_TOKEN_BUDGET")
         self.assertEqual(self.call()["usage"]["total_tokens"], 7)
         self.assertEqual(self.call()["usage"]["total_tokens"], 7)
         self.assertEqual(len(self.prompts()), 2)
         self.assertEqual(list(self.profile.iterdir()), [])
 
     def test_launcher_usage_defaults_on_and_honors_opt_out(self):
-        from harness.setup_hermes import environment
+        from axios.setup_hermes import environment
         with patch.dict(os.environ):
-            os.environ.pop("HARNESS_HERMES_USAGE", None)
-            self.assertEqual(environment()["HARNESS_HERMES_USAGE"], "1")
-            os.environ["HARNESS_HERMES_USAGE"] = "0"
-            self.assertEqual(environment()["HARNESS_HERMES_USAGE"], "0")
+            os.environ.pop("AXIOS_HERMES_USAGE", None)
+            self.assertEqual(environment()["AXIOS_HERMES_USAGE"], "1")
+            os.environ["AXIOS_HERMES_USAGE"] = "0"
+            self.assertEqual(environment()["AXIOS_HERMES_USAGE"], "0")
 
     def test_launcher_propagates_only_explicit_meter_controls(self):
-        from harness.setup_hermes import environment
-        with patch.dict(os.environ, HARNESS_HERMES_USAGE="1", HARNESS_UNRELATED_SECRET="sensitive"):
+        from axios.setup_hermes import environment
+        with patch.dict(os.environ, AXIOS_HERMES_USAGE="1", AXIOS_UNRELATED_SECRET="sensitive"):
             env = environment()
-        self.assertEqual(env["HARNESS_HERMES_USAGE"], "1")
-        self.assertEqual(env["HARNESS_HERMES_TOKEN_BUDGET"], "7")
-        self.assertNotIn("HARNESS_UNRELATED_SECRET", env)
+        self.assertEqual(env["AXIOS_HERMES_USAGE"], "1")
+        self.assertEqual(env["AXIOS_HERMES_TOKEN_BUDGET"], "7")
+        self.assertNotIn("AXIOS_UNRELATED_SECRET", env)
 
     def controlled_run(self, review_limit=None, limit_override=None):
-        from harness.controller.loop import run
-        from harness.server import policy as parse_policy
+        from axios.controller.loop import run
+        from axios.server import policy as parse_policy
         repo = self.profile.parent / "source"
         repo.mkdir()
         for args in (("init","-q"), ("add","."), ("commit","-qm","base")):
@@ -101,7 +101,7 @@ class HermesBudgetTests(unittest.TestCase):
         policy = parse_policy({
             "routes": [{"name":"trusted-model-fixture","argv":command(
                 "import os; from pathlib import Path; Path('solution.txt').write_text('after');"
-                """Path(os.environ['HARNESS_METRICS_FILE']).write_text('{"tokens":{"total":7}}')""")}],
+                """Path(os.environ['AXIOS_METRICS_FILE']).write_text('{"tokens":{"total":7}}')""")}],
             "gates": [{"name":"real-check","argv":command(
                 "from pathlib import Path; assert Path('solution.txt').read_text() == 'after'")}],
             "reviewer": {"name":"review","argv":command("raise SystemExit(101)")},

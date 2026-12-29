@@ -15,8 +15,8 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from unittest import mock
 
-from harness.controller import isolation, loop
-from harness.controller.loop import (ConditionalGate, CostStop, Gate, Policy, Route, _admit_tokens,
+from axios.controller import isolation, loop
+from axios.controller.loop import (ConditionalGate, CostStop, Gate, Policy, Route, _admit_tokens,
                                     _metering_by_role, _receipt_failure, cancel, native_diagnostic, run, status)
 from test_omo_chat import FAKE
 
@@ -28,7 +28,7 @@ def python(source):
 def reporting(source, usage):
     """A step that writes usage to its metrics file, then runs source."""
     return python("import os; from pathlib import Path;"
-                  f"Path(os.environ['HARNESS_METRICS_FILE']).write_text({json.dumps(usage)!r});" + source)
+                  f"Path(os.environ['AXIOS_METRICS_FILE']).write_text({json.dumps(usage)!r});" + source)
 
 
 WRITE = python("from pathlib import Path; Path('value').write_text('42')")
@@ -96,7 +96,7 @@ class LoopTests(unittest.TestCase):
         self.assertIn("scope_violation", [e.get("reason") for e in s["events"]])
 
     def test_receipt_records_candidate_and_checks_by_attempt(self):
-        fail_once = Gate("repeat", python("import os; assert os.environ['HARNESS_ATTEMPT'] == '2'"))
+        fail_once = Gate("repeat", python("import os; assert os.environ['AXIOS_ATTEMPT'] == '2'"))
         same_name = replace(self.policy.gates[0], name="repeat")
         s = self.run_job(gates=(fail_once, same_name))
         receipt = status(self.folder)["verification_receipt"]
@@ -154,7 +154,7 @@ class LoopTests(unittest.TestCase):
         spec = self.root / "spec.json"
         spec.write_text(json.dumps({"task": "Change value to 42", "files": ["value"],
                                     "home": str(account), "binary": str(binary)}))
-        adapter = Path(__file__).resolve().parents[1] / "harness/controller/native_task.py"
+        adapter = Path(__file__).resolve().parents[1] / "axios/controller/native_task.py"
         route = Route("omo-native-direct", (sys.executable, "-I", str(adapter), str(spec)))
         state = self.run_job(routes=(route,), max_attempts=3)
         self.assertEqual((state["reason"], state["attempt"]), ("native_stop/provider_auth", 1))
@@ -215,7 +215,7 @@ class LoopTests(unittest.TestCase):
         self.assertNotIn("next_attempt", failure)
 
     def test_receipt_maps_worker_exit_only_for_builtin_entrypoint(self):
-        adapter = Path(__file__).resolve().parents[1] / "harness/controller/worker.py"
+        adapter = Path(__file__).resolve().parents[1] / "axios/controller/worker.py"
         exact = Route("local", (sys.executable, "-I", str(adapter), "/private/fixture.json"))
         spoof = Route("local", python("exit(30)"))
         for result, expected in (("exit_30", "invalid_response_json"), ("exit_31", "invalid_response_shape"),
@@ -256,10 +256,10 @@ class LoopTests(unittest.TestCase):
 
     def test_only_structured_review_feedback_reaches_retry(self):
         reject = Gate("review", python("import os; from pathlib import Path;"
-            """Path(os.environ['HARNESS_METRICS_FILE']).write_text('{"review_finding":"correctness","raw":"SENSITIVE"}');"""
+            """Path(os.environ['AXIOS_METRICS_FILE']).write_text('{"review_finding":"correctness","raw":"SENSITIVE"}');"""
             "exit(1)"))
         improve = Route("second", python("import json,os; from pathlib import Path;"
-            "assert json.loads(os.environ['HARNESS_CHECK_FEEDBACK']) == "
+            "assert json.loads(os.environ['AXIOS_CHECK_FEEDBACK']) == "
             "{'stage':'review','check':'review','result':'exit_1','finding':'correctness'};"
             "assert Path('value').read_text() == '0'; Path('value').write_text('42')"))
         s = self.run_job(routes=(self.policy.routes[0], improve), reviewer=reject, max_attempts=3)
@@ -363,7 +363,7 @@ class LoopTests(unittest.TestCase):
 
     def test_metering_requires_complete_coverage(self):
         usage = {"tokens": {"input": 2, "output": 3, "total": 5}, "cost": .25}
-        report = f"import os; from pathlib import Path; Path(os.environ['HARNESS_METRICS_FILE']).write_text({json.dumps(usage)!r})"
+        report = f"import os; from pathlib import Path; Path(os.environ['AXIOS_METRICS_FILE']).write_text({json.dumps(usage)!r})"
         worker = Route("writer", python(report + "; Path('value').write_text('42')"))
         s = self.run_job(routes=(worker,), reviewer=Gate("metered", python(report)))
         self.assertEqual(s["usage"], {"input": 4, "output": 6, "total": 10})
@@ -401,7 +401,7 @@ class LoopTests(unittest.TestCase):
     def test_receipt_reports_metering_by_role(self):
         def report(usage):
             return ("import os; from pathlib import Path;"
-                    f"Path(os.environ['HARNESS_METRICS_FILE']).write_text({json.dumps(usage)!r});")
+                    f"Path(os.environ['AXIOS_METRICS_FILE']).write_text({json.dumps(usage)!r});")
         worker = Route("writer", python(report({"tokens": {"input": 2, "output": 0, "total": 2}, "cost": 0})
                                         + "Path('value').write_text('42')"))
         reviewer = Gate("metered", python(report({"tokens": {"input": 5, "cacheRead": 1}, "raw": "SENSITIVE"})))
@@ -430,7 +430,7 @@ class LoopTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.folder = self.root / name
                 reviewer = Gate(name, python("import os; from pathlib import Path;"
-                    "p=Path(os.environ['HARNESS_METRICS_FILE']);" + snippet))
+                    "p=Path(os.environ['AXIOS_METRICS_FILE']);" + snippet))
                 s = self.run_job(reviewer=reviewer)
                 self.assertEqual(s["status"], "accepted")
                 self.assertEqual(s["metering"]["observed_tokens"], {})
@@ -472,7 +472,7 @@ class LoopTests(unittest.TestCase):
     def test_cost_limit_blocks_next_dispatch(self):
         worker = Route("writer", python("import os; from pathlib import Path;"
             "Path('value').write_text('42');"
-            """Path(os.environ['HARNESS_METRICS_FILE']).write_text('{"cost":0.5}')"""))
+            """Path(os.environ['AXIOS_METRICS_FILE']).write_text('{"cost":0.5}')"""))
         s = self.run_job(routes=(worker,), max_cost_usd=.5)
         self.assertEqual((s["status"], s["reason"]), ("exhausted", "cost_budget"))
         self.assertEqual(s["metering"]["dispatches"], 1)
@@ -686,7 +686,7 @@ class LoopTests(unittest.TestCase):
             self.assertNotIn(broad, [b[1] for b in binds])
 
     def test_server_binds_isolation_and_excludes_native_jobs(self):
-        from harness import server
+        from axios import server
         control = self.root / "control"
         (control / "jobs").mkdir(parents=True)
         command = lambda name, argv: {"name": name, "argv": list(argv)}
@@ -718,7 +718,7 @@ def _processes(token):
 
 
 class BubblewrapTests(unittest.TestCase):
-    """Real Linux confinement. CI sets HARNESS_REQUIRE_BWRAP=1 so this class cannot silently skip."""
+    """Real Linux confinement. CI sets AXIOS_REQUIRE_BWRAP=1 so this class cannot silently skip."""
 
     git = LoopTests.git
     run_job = LoopTests.run_job
@@ -730,7 +730,7 @@ class BubblewrapTests(unittest.TestCase):
             runtimes = () if runtime == "/usr" or runtime.startswith("/usr/") else (runtime,)
             isolation.check_mode("bwrap", runtimes)
         except (isolation.Unavailable, ValueError) as exc:
-            if os.environ.get("HARNESS_REQUIRE_BWRAP") == "1":
+            if os.environ.get("AXIOS_REQUIRE_BWRAP") == "1":
                 self.fail(f"required Bubblewrap check cannot run: {exc}")
             self.skipTest(f"Bubblewrap unavailable: {exc}")
         LoopTests.setUp(self)
@@ -746,8 +746,8 @@ class BubblewrapTests(unittest.TestCase):
 
     def test_external_ci_gate_checks_and_audits_the_same_sha(self):
         root = Path(__file__).resolve().parents[1]
-        launcher = self.root / "axiom"
-        launcher.write_text('#!/bin/sh\nexec "$AXIOM_PYTHON" -m axiom "$@"\n')
+        launcher = self.root / "axios"
+        launcher.write_text('#!/bin/sh\nexec "$AXIOS_PYTHON" -m axios "$@"\n')
         launcher.chmod(0o700)
         profile = self.root / "profile.json"
         profile.write_text(json.dumps({
@@ -762,7 +762,7 @@ class BubblewrapTests(unittest.TestCase):
             (self.repo / "value").write_text(value)
             self.git("-c", "user.name=fixture", "-c", "user.email=fixture@localhost", "commit", "-qam", value)
             head = self.git("rev-parse", "HEAD").decode()
-            env = dict(os.environ, AXIOM_PYTHON=sys.executable, AXIOM_BIN=str(launcher), BASE_SHA=base,
+            env = dict(os.environ, AXIOS_PYTHON=sys.executable, AXIOS_BIN=str(launcher), BASE_SHA=base,
                        HEAD_SHA=head, PRIVATE_DIR=str(self.root), CHECKOUT=str(self.repo), OPERATOR_PROFILE=str(profile))
             result = subprocess.run(["sh", "integrations/ci/verify.sh"], cwd=root, env=env,
                                     text=True, capture_output=True, timeout=90)
@@ -790,7 +790,7 @@ def denied(action):
         return True
     return False
 assert Path.cwd() == Path('/work') and Path('value').read_text() == '0'
-assert os.environ['HOME'] == '/step/home' and 'HARNESS_LEAK' not in os.environ
+assert os.environ['HOME'] == '/step/home' and 'AXIOS_LEAK' not in os.environ
 assert os.getpid() < 10
 for target in {unrelated!r}:
     assert denied(lambda: open(target).read()), target
@@ -800,7 +800,7 @@ assert denied(lambda: open('.git', 'a').write('x'))
 assert denied(lambda: socket.create_connection(('127.0.0.1', {port}), timeout=2))
 Path('value').write_text('42')
 """)
-        with mock.patch.dict(os.environ, {"HARNESS_LEAK": "1"}):
+        with mock.patch.dict(os.environ, {"AXIOS_LEAK": "1"}):
             s = self.run_job(routes=(Route("probe", probe),), max_attempts=1)
         self.assertEqual((s["status"], s["reason"]), ("accepted", "checks_passed"))
         self.assertEqual(self.git("show", s["commit"] + ":value", cwd=s["worktree"]), b"42")

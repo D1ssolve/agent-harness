@@ -12,8 +12,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from harness import server
-from harness.controller import loop, native_task
+from axios import server
+from axios.controller import loop, native_task
 
 ADAPTER = str(Path(native_task.__file__).resolve())
 BWRAP = sys.platform.startswith("linux") and shutil.which("bwrap") is not None
@@ -187,8 +187,8 @@ class NativeAdapter(Temp):
         self.spec = {"project": "base", "task": "Set VALUE to 2.", "files": ["app.py", "notes.txt"],
                      "workflow": "direct", "plan": None, "tools": [], "home": str(self.root),
                      "binary": "/fake/omo", "proposal_only": True}
-        self.env = {"HARNESS_ROLE": "executor", "HARNESS_PROPOSAL_CONTEXT": str(self.root / "context.json"),
-                    "HARNESS_PROPOSAL_FILE": str(self.root / "proposal.json"), "HARNESS_BASE": "0" * 40}
+        self.env = {"AXIOS_ROLE": "executor", "AXIOS_PROPOSAL_CONTEXT": str(self.root / "context.json"),
+                    "AXIOS_PROPOSAL_FILE": str(self.root / "proposal.json"), "AXIOS_BASE": "0" * 40}
         self.calls = []
         self.reply = json.dumps({"app.py": "VALUE = 2\n"})
 
@@ -220,16 +220,16 @@ class NativeAdapter(Temp):
                 self.assertFalse((self.root / "proposal.json").exists())
 
     def test_no_model_call_without_controller_context_or_role(self):
-        missing = {**self.env, "HARNESS_PROPOSAL_CONTEXT": ""}
+        missing = {**self.env, "AXIOS_PROPOSAL_CONTEXT": ""}
         self.assertEqual(self.run_adapter(env=missing), 28)
-        self.assertEqual(self.run_adapter(env={**self.env, "HARNESS_ROLE": "gate"}), 28)
-        self.assertEqual(self.run_adapter(env={**self.env, "HARNESS_ROLE": "review"}), 28)
+        self.assertEqual(self.run_adapter(env={**self.env, "AXIOS_ROLE": "gate"}), 28)
+        self.assertEqual(self.run_adapter(env={**self.env, "AXIOS_ROLE": "review"}), 28)
         self.assertEqual(self.calls, [])
 
     def test_legacy_spec_keeps_engineering_turn(self):
         legacy = {key: value for key, value in self.spec.items() if key != "proposal_only"}
         self.reply = "done"
-        self.assertEqual(self.run_adapter(spec=legacy, env={"HARNESS_ROLE": "executor"}), 0)
+        self.assertEqual(self.run_adapter(spec=legacy, env={"AXIOS_ROLE": "executor"}), 0)
         [(prompt, kwargs)] = self.calls
         self.assertTrue(kwargs["engineering"])
         self.assertIn("writable_files", json.loads(prompt))
@@ -241,7 +241,7 @@ class ServerModes(Temp):
         launch = mock.patch.object(server, "launch")
         self.launch = launch.start()
         self.addCleanup(launch.stop)
-        env = mock.patch.dict(os.environ, HARNESS_OMO_HOME=str(self.root), HARNESS_OMO_BIN="/fake/omo")
+        env = mock.patch.dict(os.environ, AXIOS_OMO_HOME=str(self.root), AXIOS_OMO_BIN="/fake/omo")
         env.start()
         self.addCleanup(env.stop)
         self.repo = self.root / "repo"
@@ -385,14 +385,14 @@ for line in sys.stdin:
 
     def prepare(self):
         with mock.patch.object(server, "launch"), mock.patch.dict(os.environ, {
-                "HARNESS_OMO_HOME": str(self.home), "HARNESS_OMO_BIN": str(self.binary)}):
+                "AXIOS_OMO_HOME": str(self.home), "AXIOS_OMO_BIN": str(self.binary)}):
             return server.start_job(self.control, {"job": "base"})
 
     def require_bwrap(self):
         try:
             loop.isolation.locate("bwrap")
         except loop.isolation.Unavailable as exc:
-            if os.environ.get("HARNESS_REQUIRE_BWRAP") == "1":
+            if os.environ.get("AXIOS_REQUIRE_BWRAP") == "1":
                 self.fail(f"required Bubblewrap check cannot run: {exc}")
             self.skipTest(f"Bubblewrap unavailable: {exc}")
 
@@ -405,8 +405,8 @@ class ProposalPipeline(PipelineFixture):
         output = self.root / "proposal.json"
         spec = {"proposal_only": True, "task": "Set VALUE to 2.", "files": ["app.py"],
                 "home": str(self.home), "binary": str(self.binary)}
-        env = {"HARNESS_ROLE": "executor", "HARNESS_PROPOSAL_CONTEXT": str(context),
-               "HARNESS_PROPOSAL_FILE": str(output)}
+        env = {"AXIOS_ROLE": "executor", "AXIOS_PROPOSAL_CONTEXT": str(context),
+               "AXIOS_PROPOSAL_FILE": str(output)}
         with mock.patch.dict(os.environ, env):
             self.assertEqual(native_task.run(spec), 0)
         self.assertEqual(self.trace.read_text().splitlines(), ["proposal"])
@@ -487,13 +487,13 @@ class DockerProposalPipeline(PipelineFixture):
         self.assertEqual((self.repo / "app.py").read_text(), "VALUE = 1\n")
 
 
-    @unittest.skipUnless(os.environ.get("HARNESS_DOCKER_VERIFIER_IMAGE"), "requires an operator-pinned Docker image")
+    @unittest.skipUnless(os.environ.get("AXIOS_DOCKER_VERIFIER_IMAGE"), "requires an operator-pinned Docker image")
     def test_real_docker_verifies_and_rejects_without_touching_original(self):
         profile = self.control / "jobs" / "base.json"
         data = json.loads(profile.read_text())
         data["docker_verifier"] = {
-            "context": os.environ.get("HARNESS_DOCKER_VERIFIER_CONTEXT", "desktop-linux"),
-            "image_id": os.environ["HARNESS_DOCKER_VERIFIER_IMAGE"],
+            "context": os.environ.get("AXIOS_DOCKER_VERIFIER_CONTEXT", "desktop-linux"),
+            "image_id": os.environ["AXIOS_DOCKER_VERIFIER_IMAGE"],
         }
         data["gates"][0]["argv"] = ["/bin/sh", "-ec",
             'test "$PWD" = /work; test ! -e .git; '

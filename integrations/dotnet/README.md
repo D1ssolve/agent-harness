@@ -1,9 +1,9 @@
-# Axiom · .NET checks
+# Axios · .NET checks
 
 [Documentation](../../docs/README.md) · [CI](../../docs/integrations/ci.md) · [Operator profile](../../docs/reference/policy.md)
 
 Install [gate.py](gate.py) and your two runner executables in a trusted verification environment.
-Axiom launches commands from the candidate worktree. The adapter calls the runner
+Axios launches commands from the candidate worktree. The adapter calls the runner
 with two arguments, the source directory and a fresh absolute report path.
 The runner runs in an empty temporary directory. Provision the SDK, package cache,
 test assembly and tools ahead of time. Keep expectations and runner code outside
@@ -11,8 +11,8 @@ the candidate. In a read-only sandbox, copy permitted sources to scratch for bui
 
 ```json
 [
-  {"name":"properties","argv":["/usr/bin/python3","-I","/opt/axiom/gate.py","fscheck","/opt/tests/property-runner","--prefix","Payments.Properties."]},
-  {"name":"mutation","argv":["/usr/bin/python3","-I","/opt/axiom/gate.py","stryker","/opt/tests/mutation-runner","--minimum","90"]}
+  {"name":"properties","argv":["/usr/bin/python3","-I","/opt/axios/gate.py","fscheck","/opt/tests/property-runner","--prefix","Payments.Properties."]},
+  {"name":"mutation","argv":["/usr/bin/python3","-I","/opt/axios/gate.py","stryker","/opt/tests/mutation-runner","--minimum","90"]}
 ]
 ```
 

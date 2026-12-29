@@ -9,8 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from pathlib import Path
 
-from harness.controller.loop import Gate, Policy, Route, run
-from harness.evaluation.usage_report import build_report
+from axios.controller.loop import Gate, Policy, Route, run
+from axios.evaluation.usage_report import build_report
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,7 +22,7 @@ class UsageReportTests(unittest.TestCase):
         self.root = Path(tmp.name)
 
     def cli(self, *args):
-        return subprocess.run([sys.executable, "-m", "harness.evaluation", "usage-report", *map(str, args)],
+        return subprocess.run([sys.executable, "-m", "axios.evaluation", "usage-report", *map(str, args)],
                               cwd=ROOT, capture_output=True, text=True, timeout=15)
 
     def test_real_controller_limit_and_plugin_ledger_in_the_cli(self):
@@ -39,7 +39,7 @@ class UsageReportTests(unittest.TestCase):
             return (sys.executable, "-I", "-c", code)
         writer = Route("write", step("import os;from pathlib import Path;"
             "Path('value').write_text('1');"
-            """Path(os.environ['HARNESS_METRICS_FILE']).write_text('{"tokens":{"input":5,"output":0,"total":5}}')"""))
+            """Path(os.environ['AXIOS_METRICS_FILE']).write_text('{"tokens":{"input":5,"output":0,"total":5}}')"""))
         reviewer = Gate("review", step("raise SystemExit(99)"))
         statefile = self.root / "run"
         basic = Gate("basic", step("from pathlib import Path;assert Path('value').read_text()=='1'"))
@@ -200,7 +200,7 @@ class UsageReportTests(unittest.TestCase):
         ids = dict(session_id="h",turn_id="review-turn",api_request_id="review-request")
         with patch.dict(sys.modules,{"tools.skill_provenance":provenance,
                 "hermes_constants":SimpleNamespace(get_hermes_home=lambda: str(home))}), \
-             patch.dict("os.environ",{"HARNESS_HERMES_USAGE":"1"}):
+             patch.dict("os.environ",{"AXIOS_HERMES_USAGE":"1"}):
             plugin.register(ctx)
             hooks["pre_api_request"](**ids)
             hooks["post_api_request"](**ids,usage={"total_tokens":27})

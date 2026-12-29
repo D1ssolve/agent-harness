@@ -1,7 +1,7 @@
 """Registered Claude/OpenCode CLI fixtures. Never call a provider."""
 import json, os, pathlib, subprocess, sys, tempfile, time, unittest
-from harness import server
-from harness.executors import profiles
+from axios import server
+from axios.executors import profiles
 
 class RegisteredExternal(unittest.TestCase):
     def exercise(self, kind, mode, local=False):
@@ -34,13 +34,13 @@ if kind=="claude-cli":
  error={{"type":"result","subtype":"success","is_error":True,"result":"private synthetic marker"}}
 else:
  assert a[:2]==["--standalone","run"] and "--archived" in a and "--auto" not in a
- assert a[a.index("--agent")+1]=="harness-bounded"
+ assert a[a.index("--agent")+1]=="axios-bounded"
  assert os.environ["OPENCODE_DISABLE_PROJECT_CONFIG"]=="1"
  assert pathlib.Path(os.environ["XDG_DATA_HOME"])==home
  assert pathlib.Path(os.environ["XDG_CONFIG_HOME"])!=home
  cfg=json.loads((pathlib.Path(os.environ["XDG_CONFIG_HOME"])/"opencode"/"opencode.json").read_text())
  rules=cfg["permissions"]
- assert cfg["agents"]["harness-bounded"]=={{"mode":"primary","permissions":rules}}
+ assert cfg["agents"]["axios-bounded"]=={{"mode":"primary","permissions":rules}}
  assert rules[0]=={{"action":"*","resource":"*","effect":"deny"}}
  assert {{ "action":"edit","resource":"input","effect":"allow"}} in rules
  assert not any(x["effect"]=="allow" and x["action"] in ("shell","external_directory","subagent","skill","webfetch","*") for x in rules)
@@ -49,11 +49,11 @@ else:
   assert cfg["enabled_providers"]==["omlx"]
   assert cfg["model"]==cfg["small_model"]=="omlx/local-model"
   assert cfg["providers"]["omlx"]["settings"]["baseURL"]=="http://127.0.0.1:17632/v1"
-  assert cfg["providers"]["omlx"]["settings"]["apiKey"]=="{{env:HARNESS_OMLX_API_KEY}}"
-  assert os.environ["HARNESS_OMLX_API_KEY"]=="synthetic-fixture"
+  assert cfg["providers"]["omlx"]["settings"]["apiKey"]=="{{env:AXIOS_OMLX_API_KEY}}"
+  assert os.environ["AXIOS_OMLX_API_KEY"]=="synthetic-fixture"
   assert "synthetic-fixture" not in json.dumps(cfg)
  else:
-  assert "providers" not in cfg and "HARNESS_OMLX_API_KEY" not in os.environ
+  assert "providers" not in cfg and "AXIOS_OMLX_API_KEY" not in os.environ
  success={{"type":"step_finish","part":{{"id":"step1","type":"step-finish","reason":"stop","tokens":{{"input":20,"output":3,"cache":{{"read":7,"write":2}},"total":32}}}}}}
  error={{"type":"error","error":{{"message":"private synthetic marker"}}}}
 pathlib.Path("input").write_text("new")
@@ -125,7 +125,7 @@ class ProtocolTests(unittest.TestCase):
                     profiles.validate({**profile,**extra})
 
     def test_opencode_aggregates_complete_steps_only(self):
-        from harness.executors.external_task import OpenCodeEvents
+        from axios.executors.external_task import OpenCodeEvents
         def item(ident,reason,tokens):
             return json.dumps({"type":"step_finish","part":{"id":ident,"type":"step-finish","reason":reason,"tokens":tokens}}).encode()
         parser=OpenCodeEvents()
@@ -133,12 +133,12 @@ class ProtocolTests(unittest.TestCase):
         parser.consume(item("b","stop",{"input":7,"output":2,"cache":{"read":2,"write":0}}))
         self.assertEqual(parser.result(0),{"input":10,"output":3,"cacheRead":2,"cacheWrite":0})
     def test_terminal_and_error_fail_closed(self):
-        from harness.executors.external_task import ClaudeEvents, OpenCodeEvents, AdapterFailure
+        from axios.executors.external_task import ClaudeEvents, OpenCodeEvents, AdapterFailure
         for parser in (ClaudeEvents(),OpenCodeEvents()):
             with self.assertRaises(AdapterFailure): parser.result(0)
             with self.assertRaises(AdapterFailure): parser.consume(b"not JSON")
     def test_opencode_rejects_glob_scope(self):
-        from harness.executors.external_task import command
+        from axios.executors.external_task import command
         with tempfile.TemporaryDirectory() as d:
             root=pathlib.Path(d).resolve()
             cwd=root/"work";cwd.mkdir()
@@ -147,7 +147,7 @@ class ProtocolTests(unittest.TestCase):
             spec={"kind":"opencode-cli","binary":sys.executable,"home":str(home),"model":"fixture/model","task":"fixture","allow_cloud_context":True}
             with self.assertRaises(ValueError): command(spec,cwd,cfg,["src/*.py"])
     def test_claude_rejects_missing_and_public_key_file(self):
-        from harness.executors.external_task import private_api_key,AdapterFailure
+        from axios.executors.external_task import private_api_key,AdapterFailure
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d)
             with self.assertRaisesRegex(AdapterFailure,"provider_auth_required"): private_api_key(p)

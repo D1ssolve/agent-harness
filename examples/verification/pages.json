@@ -8,7 +8,7 @@
       "argv": [
         "/usr/bin/python3",
         "-I",
-        "/opt/axiom/pages.py",
+        "/opt/axios/pages.py",
         "examples"
       ]
     }
@@ -18,7 +18,7 @@
     "argv": [
       "/usr/bin/python3",
       "-I",
-      "/opt/axiom/pages.py",
+      "/opt/axios/pages.py",
       "mutation"
     ]
   },

@@ -11,8 +11,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from harness import server
-from harness.omo import dialogue, workflows
+from axios import server
+from axios.omo import dialogue, workflows
 import test_server
 
 
@@ -92,7 +92,7 @@ class DialogueTests(unittest.TestCase):
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps({"defaultProvider":"fixture","defaultModel":"chat"}))
         (self.account / "case").write_text("interactive")
-        env = patch.dict(os.environ, HARNESS_OMO_HOME=str(self.account), HARNESS_OMO_BIN=str(binary))
+        env = patch.dict(os.environ, AXIOS_OMO_HOME=str(self.account), AXIOS_OMO_BIN=str(binary))
         env.start()
         self.addCleanup(env.stop)
 
@@ -171,8 +171,8 @@ class DialogueTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("omo"), "OmO absent")
     def test_installed_native_question_capability_and_named_receipt(self):
-        from harness.omo.native import NativeError
-        from harness.omo.omo_chat import _AccountTurn
+        from axios.omo.native import NativeError
+        from axios.omo.omo_chat import _AccountTurn
         agent = self.account / ".omo/agent"
         (agent / "models.json").write_text(json.dumps({"providers":{"fixture":{
             "baseUrl":"http://127.0.0.1:1/v1", "api":"openai-completions", "apiKey":"fixture",
@@ -212,7 +212,7 @@ export default function (pi) {
                     return slots[0]["id"]
                 time.sleep(.05)
             self.fail("Native question missing")
-        with patch.dict(os.environ, HARNESS_OMO_BIN=str(wrapper)), _AccountTurn(work,30,True,channel=self.root) as rpc:
+        with patch.dict(os.environ, AXIOS_OMO_BIN=str(wrapper)), _AccountTurn(work,30,True,channel=self.root) as rpc:
             self.assertFalse(rpc.status()["isStreaming"])
             with self.assertRaisesRegex(NativeError, "rpc_rejected_extension_ui_response"):
                 rpc.command("extension_ui_response", uiRequestId="missing",answerId="demo",answers={},comment="yes")
