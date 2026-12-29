@@ -233,3 +233,9 @@ Path('answer').write_text(examples[0]['example']['expected'] if examples else 'w
         self.base = self.commit("0", "offset.txt")
         self.assertEqual(self.verify(self.commit("1", "offset.txt"))[0], 1)
         self.assertEqual(self.verify(self.commit("3", "offset.txt"))[0], 0)
+
+    def test_axiom_package_entry(self):
+        import axiom
+        root = Path(__file__).resolve().parents[1]
+        version = subprocess.check_output([sys.executable, "-m", "axiom", "--version"], cwd=root, text=True)
+        self.assertEqual(version.strip(), axiom.__version__)

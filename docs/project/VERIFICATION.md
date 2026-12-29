@@ -4,13 +4,13 @@ Axiom accepts a particular change against operator-defined rules. A successful r
 
 ## Start offline
 
-Use Python 3.11+ and Git on Linux or macOS. From a trusted checkout run `python3 -m harness` or install the checkout in a fresh virtual environment with `python3 -m pip install .`. The distribution is `axiom-agent-harness`. The commands `axiom` and `harness` share an entry point. The import package stays `harness`. Avoid mixing old and new distributions in one environment.
+Use Python 3.11+ and Git on Linux or macOS. From a trusted checkout run `python3 -m axiom` or install the checkout in a fresh virtual environment with `python3 -m pip install .`. The distribution is `axiom-engineering`. Use `axiom` as the sole installed CLI. Internal controller code resides in `harness`. Avoid mixing old and new distributions in one environment.
 
 ```sh
-python3 -m harness --version
-python3 -m harness evaluate interlocks > /tmp/axiom-controls.json
-python3 -m harness preflight --profile examples/verification/pages.json --trust-host
-python3 -m harness graph --profile examples/verification/pages.json --trust-host
+python3 -m axiom --version
+python3 -m axiom evaluate interlocks > /tmp/axiom-controls.json
+python3 -m axiom preflight --profile examples/verification/pages.json --trust-host
+python3 -m axiom graph --profile examples/verification/pages.json --trust-host
 ```
 
 The benchmark runs five intentionally wrong solutions and their references through the disposable controller. Each wrong solution should pass visible examples and fail a held-out assertion. The cases cover event identity, optimistic concurrency, pagination, terminal states and tenant separation. These synthetic tests do not measure model accuracy or provider costs.
@@ -41,10 +41,10 @@ for check in [*profile['gates'], profile['reviewer']]:
     check['argv'][:3] = [sys.executable, '-I', str(d / 'pages.py')]
 pathlib.Path(sys.argv[1]).write_text(json.dumps(profile))
 PY
-python3 -m harness verify --profile "$work/profile.json" --trust-host \
+python3 -m axiom verify --profile "$work/profile.json" --trust-host \
   --repo "$repo" --base "$base" --candidate "$sha" --output "$work/first"
 git -C "$repo" diff --binary "$base" "$sha" > "$work/update.patch"
-python3 -m harness verify --profile "$work/profile.json" --trust-host \
+python3 -m axiom verify --profile "$work/profile.json" --trust-host \
   --repo "$repo" --base "$base" --patch "$work/update.patch" --output "$work/second"
 ```
 

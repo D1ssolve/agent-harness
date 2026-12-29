@@ -5,11 +5,11 @@
 **0.2.0** · [Run a complete example](docs/project/VERIFICATION.md) · [P&ID](docs/architecture/PID.md) · [Example profile](examples/verification/pages.json) · [Release notes](CHANGELOG.md)
 
 ```sh
-python3 -m harness --version
-python3 -m harness evaluate interlocks
+python3 -m axiom --version
+python3 -m axiom evaluate interlocks
 ```
 
-After installing this checkout, use `axiom` or `harness`. Existing profiles keep v1 receipts. Add a verification policy to opt into v2.
+After installing this checkout, use `axiom`. Existing profiles keep v1 receipts. Add a verification policy to opt into v2.
 
 **Current integration:** Hermes Agent as a chat interface and Oh My OpenAgent (OmO) as the native coding executor. A first registered Codex CLI adapter passed mock/controller tests and [one live public wtui task](docs/evaluations/codex-wtui-live.json) with independent Docker verification. Registered direct Claude Code and OpenCode V2 adapters are available for configured jobs; controller fixtures pass. [A live OpenCode/oMLX trial](docs/evaluations/opencode-omlx-wtui-live.json) completed but the independent Docker gate rejected the local-model patch; Claude live validation is pending. [Executor and workflow roadmap](docs/project/ROADMAP.md#executor-and-workflow-direction).
 

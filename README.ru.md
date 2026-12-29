@@ -5,11 +5,11 @@
 **0.2.0** · [Пример от начала до конца](docs/project/VERIFICATION.md) · [Схема P&ID](docs/architecture/PID.md) · [Профиль](examples/verification/pages.json) · [История изменений](CHANGELOG.md)
 
 ```sh
-python3 -m harness --version
-python3 -m harness evaluate interlocks
+python3 -m axiom --version
+python3 -m axiom evaluate interlocks
 ```
 
-После установки доступны команды `axiom` и `harness`. Прежние профили сохраняют отчёт v1. Для перехода на v2 добавь раздел `verification`.
+После установки используй `axiom`. Прежние профили сохраняют отчёт v1. Для перехода на v2 добавь раздел `verification`.
 
 - `axiom spec spec.md` выделяет критерии и предлагает спорные трактовки для разбора.
 - `axiom preflight --profile FILE` проверяет допуск. `axiom graph --profile FILE` строит граф JSON-LD.

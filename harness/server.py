@@ -576,7 +576,7 @@ def serve(control):
                 initialized = True
                 version = params.get("protocolVersion")
                 result = {"protocolVersion": version if version in {"2025-11-25","2025-06-18","2025-03-26","2024-11-05"} else "2025-11-25",
-                          "capabilities": {"tools": {}}, "serverInfo": {"name": "engineering-harness", "version": __version__}}
+                          "capabilities": {"tools": {}}, "serverInfo": {"name": "axiom", "version": __version__}}
             elif method == "ping":
                 result = {}
             elif not initialized:
