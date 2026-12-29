@@ -13,7 +13,7 @@ Send the bounded task and relevant project conventions through omo_engineer. For
 
 ## Opening a native workflow
 
-Check the project's catalog first. Start a fresh omo_engineer run for each new workflow and keep its run_id. Put the selected mode in the workflow argument. The harness supplies the installed native command as the first prompt. Write the task itself in plain language. Use a compact brief with the intended outcome, relevant project context, allowed scope, acceptance criteria and verification. Preserve user decisions and distinguish known requirements from open questions.
+Check the project's catalog first. Start a fresh omo_engineer run for each new workflow and keep its run_id. Put the selected mode in the workflow argument. Axiom supplies the installed native command as the first prompt. Write the task itself in plain language. Use a compact brief with the intended outcome, relevant project context, allowed scope, acceptance criteria and verification. Preserve user decisions and distinguish known requirements from open questions.
 
 For a registered isolated project, if the MCP task schema supports it, send
 a task object with goal and explicit criteria. Include allowed_paths only

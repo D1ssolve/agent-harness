@@ -1,40 +1,34 @@
-# Contributing
+# Contributing to Axiom
 
-## Setup
+[Documentation](docs/README.md) · [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md)
 
-The harness uses only the Python standard library (3.11 or newer), Git, and the
-build tools of the projects it checks. No install step is needed to run the
-tests:
+## Develop locally
+
+Use a trusted Git checkout with Python 3.11+ on Linux or macOS. The runtime has no third-party Python dependencies. Use a fresh virtual environment for packaging. Keep local environments, credentials, generated receipts and private profiles out of version control.
 
 ```sh
-python3 -m unittest discover -s tests
+python3 -m axiom demo
+python3 -m unittest discover -s tests -v
 ```
 
-A few tests need the interpreter of an installed Hermes and are skipped
-otherwise. Go-based tests need `go` on `PATH`.
+Install the Go SDK for Go fixtures. Some tests require Hermes, Docker or Linux Bubblewrap. Read skip reasons. The [CI workflow](.github/workflows/ci.yml) also runs a dedicated Linux isolation job. A skipped test is not a passing integration test.
 
-Enable the secret scan before your first commit:
+Enable the repository secret scan before committing.
 
 ```sh
-pipx install pre-commit   # or: brew install pre-commit
+pipx install pre-commit
 pre-commit install
 ```
 
-The hook runs [gitleaks](https://github.com/gitleaks/gitleaks) with
-`.gitleaks.toml`. You can also scan the working tree directly:
-`gitleaks detect --no-git --source .`.
+The hook uses [.gitleaks.toml](.gitleaks.toml). Never commit local tokens, private model content, approval records or `.runtime/`.
 
-## Changes
+## Change checklist
 
-- Keep the package dependency-free; `pyproject.toml` declares no dependencies.
-- Preserve existing profiles, approvals and acceptance tests. A change to
-  `harness/omo` or `integrations/hermes` is deployed to an existing profile with
-  `python3 -I harness/setup_hermes.py refresh-omo`.
-- Add a test next to the existing ones for new behavior. Tests must not depend on
-  timing luck or on a live model; use the fake OmO executable in
-  `tests/test_omo_chat.py`.
-- Do not commit absolute paths of your machine or anything under `.runtime/`.
-- Record notable verification results in `docs/project/PROGRESS.md`.
+- Add deterministic tests for changed behaviour, including refusal and recovery where appropriate. Use fixtures for adapters. Live calls need separate authorisation for the provider and context.
+- Preserve operator profiles and independent checks. Review approval invalidation when changing engine versions, policy fields or gate commands.
+- Keep [English](README.md) and [Russian](README.ru.md) entry points aligned. Put runnable examples in [guides](docs/README.md), field definitions in the reference and historical results in [release evidence](docs/project/PROGRESS.md).
+- Run `python3 -m unittest discover -s tests -p test_documentation.py -v` for documentation changes. This executes the trusted temporary Git walkthrough. Review shell blocks before running a contributor's changes.
+- Add a decision record for architecture changes. Record changes in [CHANGELOG.md](CHANGELOG.md) and update [the roadmap](docs/project/ROADMAP.md) when scope changes.
+- For changes to bundled Hermes integration files, see [profile refresh](docs/integrations/hermes.md). Updating a checkout alone does not update an installed private profile.
 
-By contributing you agree that your contribution is licensed under the MIT
-License of this repository.
+Contributions are licensed under the repository’s [MIT license](LICENSE). See [NOTICE](NOTICE) for separately installed tools.

@@ -1,6 +1,8 @@
-# Operator-managed .NET checks
+# Axiom · .NET checks
 
-Install gate.py and your two runner executables in a trusted verification environment.
+[Documentation](../../docs/README.md) · [CI](../../docs/integrations/ci.md) · [Operator profile](../../docs/reference/policy.md)
+
+Install [gate.py](gate.py) and your two runner executables in a trusted verification environment.
 Axiom launches commands from the candidate worktree. The adapter calls the runner
 with two arguments, the source directory and a fresh absolute report path.
 The runner runs in an empty temporary directory. Provision the SDK, package cache,
@@ -13,6 +15,8 @@ the candidate. In a read-only sandbox, copy permitted sources to scratch for bui
   {"name":"mutation","argv":["/usr/bin/python3","-I","/opt/axiom/gate.py","stryker","/opt/tests/mutation-runner","--minimum","90"]}
 ]
 ```
+
+The array above is the value of the external profile’s `gates` field. For Critical risk set `verification.acceptance_check` to `properties` and `verification.mutation_check` to `mutation`. A separate reviewer, suite ID, isolation and operator approval are still required.
 
 The properties runner runs the operator's FsCheck tests and writes TRX.
 Select a dedicated test project. The adapter requires a matching class/method prefix
