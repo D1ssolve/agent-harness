@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from axios.omo import omo_chat
+from commitverdict.omo import omo_chat
 
 
 # Runs as a real subprocess. All account data and files belong to the fixture.
@@ -138,8 +138,8 @@ class OmoChatTests(unittest.TestCase):
         self.binary = root/"omo"
         self.binary.write_text("#!" + sys.executable + "\n" + FAKE)
         self.binary.chmod(0o700)
-        self.env = patch.dict(os.environ, AXIOS_OMO_HOME=str(self.home),
-                              AXIOS_OMO_BIN=str(self.binary), PRODUCTION_KEY="synthetic")
+        self.env = patch.dict(os.environ, COMMITVERDICT_OMO_HOME=str(self.home),
+                              COMMITVERDICT_OMO_BIN=str(self.binary), PRODUCTION_KEY="synthetic")
         self.env.start()
         self.addCleanup(self.env.stop)
 
@@ -230,7 +230,7 @@ class OmoChatTests(unittest.TestCase):
 
     def test_killing_worker_group_also_stops_engineering_turn(self):
         (self.home / "case").write_text("worker_kill")
-        script = "from pathlib import Path; import sys; from axios.omo import omo_chat; omo_chat.ask('hi', cwd=Path(sys.argv[1]), engineering=True)"
+        script = "from pathlib import Path; import sys; from commitverdict.omo import omo_chat; omo_chat.ask('hi', cwd=Path(sys.argv[1]), engineering=True)"
         worker = subprocess.Popen([sys.executable, "-c", script, str(self.repo)],
                                   cwd=Path(__file__).resolve().parents[1], start_new_session=True)
         try:

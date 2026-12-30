@@ -8,7 +8,7 @@ The operator defines what a candidate may change and which independent checks mu
 
 For pagination, “use complete groups of four” can drop a partial page. State the expected result for five items and the empty input before selecting a test. Check the [example](../../examples/verification/pages.py) against a known defect and a reference using [calibration](../guides/evaluation.md).
 
-`axios spec DOCUMENT` accepts a JSON object with exactly `goal` and `criteria`, or drafts one from Markdown. It recognises a title, Requirement and Scenario headings, checkboxes and bold FR-number bullets. Review the original prose. A heading extractor cannot evaluate a complete OpenSpec or Spec Kit document.
+`commitverdict spec DOCUMENT` accepts a JSON object with exactly `goal` and `criteria`, or drafts one from Markdown. It recognises a title, Requirement and Scenario headings, checkboxes and bold FR-number bullets. Review the original prose. A heading extractor cannot evaluate a complete OpenSpec or Spec Kit document.
 
 Findings include possible misinterpretations of identity, concurrency, thresholds, authorisation, quantifiers and boundaries. Index `0` identifies the goal. Unresolved placeholders such as `TBD` block admission. A clean report cannot establish that the operator picked the right meaning.
 
@@ -59,11 +59,11 @@ Run `preflight` to see the digests and remaining issues. Resolve the cases in th
 
 Use `verification.registry` with an absolute `path` outside the target repository and `sha256` of the exact file bytes. The [registry example](../../examples/verification/registry.json) adds a rule for `offset.txt`. Shared rules have no task-specific `criterion`. Keep local mappings.
 
-The registry accepts literal paths and directory prefixes ending in `/**`. Axios intersects each rule with the allowed files, drops nonmatching rules and rejects duplicate or shadowed IDs. A changed file needs a reviewed digest. Run the following from the Axios checkout to inspect the standalone example profile.
+The registry accepts literal paths and directory prefixes ending in `/**`. CommitVerdict intersects each rule with the allowed files, drops nonmatching rules and rejects duplicate or shadowed IDs. A changed file needs a reviewed digest. Run the following from the CommitVerdict checkout to inspect the standalone example profile.
 
 ```sh
-python3 -m axios preflight --profile examples/verification/pages.json
-python3 -m axios graph --profile examples/verification/pages.json
+python3 -m commitverdict preflight --profile examples/verification/pages.json
+python3 -m commitverdict graph --profile examples/verification/pages.json
 ```
 
 These commands do not execute the gates or test whether their binaries exist. The [Git walkthrough](../project/VERIFICATION.md) sets runnable paths. Keep the graph private if it exposes internal requirements.

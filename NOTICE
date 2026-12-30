@@ -1,15 +1,15 @@
-Axios
+CommitVerdict
 Copyright (c) 2026 D1ssolve
 Licensed under the MIT License (see LICENSE).
 
-Axios includes optional integrations with separately installed software.
+CommitVerdict includes optional integrations with separately installed software.
 
 - OmO (omo-ai) is distributed under the Sustainable Use License. It is not
   included in this repository and is not redistributed by it. Install it
   yourself and follow its license terms.
 
 - Hermes Agent (NousResearch/hermes-agent) is distributed under the MIT
-  License. It is not vendored here; `axios/setup_hermes.py install` clones
+  License. It is not vendored here; `commitverdict/setup_hermes.py install` clones
   a pinned upstream release into the git-ignored `.runtime/` directory.
 
 The files under integrations/hermes/ are original code written for this

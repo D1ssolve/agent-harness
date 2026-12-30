@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from axios.skill_versions import (  # noqa: E402
+from commitverdict.skill_versions import (  # noqa: E402
     MAX_BYTES,
     StoreError,
     export,
@@ -416,7 +416,7 @@ class SkillVersionsTest(unittest.TestCase):
         if home is not None:
             env["HOME"] = str(home)
         return subprocess.run(
-            [sys.executable, "-m", "axios.skill_versions", *args],
+            [sys.executable, "-m", "commitverdict.skill_versions", *args],
             cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
         )
 

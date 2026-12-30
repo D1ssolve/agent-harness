@@ -8,11 +8,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from axios.omo import dialogue
+from commitverdict.omo import dialogue
 
 
 path = Path(__file__).resolve().parents[1] / "integrations/hermes/plugins/omo-sessions/__init__.py"
-spec = importlib.util.spec_from_file_location("axios_session_commands", path)
+spec = importlib.util.spec_from_file_location("commitverdict_session_commands", path)
 commands = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(commands)
 
@@ -33,7 +33,7 @@ class Ctx:
 
 def registered(enabled):
     ctx = Ctx()
-    with patch.dict(os.environ, {"AXIOS_HERMES_USAGE": "1" if enabled else "0"}):
+    with patch.dict(os.environ, {"COMMITVERDICT_HERMES_USAGE": "1" if enabled else "0"}):
         commands.register(ctx)
     return ctx
 
@@ -163,7 +163,7 @@ class SessionCommandTests(unittest.TestCase):
                 patch.dict(sys.modules, hermes_constants=SimpleNamespace(get_hermes_home=lambda: tmp)):
             ctx = registered(enabled=False)
             self.assertEqual(ctx.hooks, {})
-            self.assertIn("AXIOS_HERMES_USAGE=1", ctx.commands["omo_usage"]("", session_id="s", platform="cli"))
+            self.assertIn("COMMITVERDICT_HERMES_USAGE=1", ctx.commands["omo_usage"]("", session_id="s", platform="cli"))
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
     def test_usage_hooks_dedupe_attempts_and_keep_roles_separate(self):

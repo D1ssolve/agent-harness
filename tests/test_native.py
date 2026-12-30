@@ -8,9 +8,9 @@ import tempfile
 import unittest
 import uuid
 
-from axios.omo.native import Native, NativeError
-from axios.controller import worker
-from axios.controller.worker import (ANSWER_LIMIT, BAD_JSON, BAD_SHAPE, CANDIDATE_LIMIT, NO_MATCH,
+from commitverdict.omo.native import Native, NativeError
+from commitverdict.controller import worker
+from commitverdict.controller.worker import (ANSWER_LIMIT, BAD_JSON, BAD_SHAPE, CANDIDATE_LIMIT, NO_MATCH,
                                        STALE_TARGET, InvalidAnswer, parse_candidate, parse_exact,
                                        parse_review, route, target)
 
@@ -29,7 +29,7 @@ FIXTURE = '''#!/usr/bin/env python3
 import json,sys
 from pathlib import Path
 home = Path.home()
-model = json.loads((home/".omo/agent/models.json").read_text())["providers"]["axios"]["models"][0]["id"]
+model = json.loads((home/".omo/agent/models.json").read_text())["providers"]["commitverdict"]["models"][0]["id"]
 for line in sys.stdin:
     cmd=json.loads(line)
     kind=cmd["type"]
@@ -41,7 +41,7 @@ for line in sys.stdin:
     if kind=="get_project_trust":
         data=dict(projectTrusted=False)
     if kind=="get_state":
-        data=dict(model=dict(id=model,provider="axios"),effectivePermissionPreset="read-only",permissionPresetStatus="applied")
+        data=dict(model=dict(id=model,provider="commitverdict"),effectivePermissionPreset="read-only",permissionPresetStatus="applied")
     if kind=="get_session_stats":
         data={"tokens":{"total":8},"cost":0.05}
     if kind=="get_last_assistant_text":
@@ -146,7 +146,7 @@ class NativeTests(unittest.TestCase):
                  ("review", '{"approved":"yes"}', BAD_SHAPE, "old"))
         for role, answer, code, content in cases:
             with self.subTest(role=role, answer=answer), chdir(self.root), \
-                    patch.dict(os.environ, AXIOS_ROLE=role, AXIOS_METRICS_FILE=str(stats)):
+                    patch.dict(os.environ, COMMITVERDICT_ROLE=role, COMMITVERDICT_METRICS_FILE=str(stats)):
                 stats.unlink(missing_ok=True)
                 config = self.config(answer)
                 if code in (0, 1):
@@ -164,7 +164,7 @@ class NativeTests(unittest.TestCase):
                 config = self.root/"config.json"
                 config.write_text(json.dumps(self.config(answer)))
                 run = subprocess.run([sys.executable, worker.__file__, str(config)], cwd=self.root,
-                                     env=dict(os.environ, AXIOS_ROLE="executor"),
+                                     env=dict(os.environ, COMMITVERDICT_ROLE="executor"),
                                      capture_output=True, timeout=30)
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (code, b"", b""))
                 self.assertEqual((self.root/"a.txt").read_text(), "SECRET" if code == 0 else "old")
@@ -240,7 +240,7 @@ class NativeTests(unittest.TestCase):
                  ('Sure: ' + exact(OLD, NEW), BAD_JSON, SOURCE))
         for answer, code, content in cases:
             with self.subTest(answer=answer[:40]), chdir(self.root), \
-                    patch.dict(os.environ, AXIOS_ROLE="executor"):
+                    patch.dict(os.environ, COMMITVERDICT_ROLE="executor"):
                 config = self.exact_config(answer)
                 if code == 0:
                     self.assertEqual(worker.perform(config), 0)
@@ -272,7 +272,7 @@ class NativeTests(unittest.TestCase):
 
         for during, after in ((append, SOURCE + b"extra\r\n"), (recreate, SOURCE), (symlink, SOURCE), (remove, None)):
             with self.subTest(during=during.__name__), chdir(self.root), \
-                    patch.dict(os.environ, AXIOS_ROLE="executor"):
+                    patch.dict(os.environ, COMMITVERDICT_ROLE="executor"):
                 if file.is_symlink():
                     file.unlink()
                 real.unlink(missing_ok=True)
@@ -294,7 +294,7 @@ class NativeTests(unittest.TestCase):
         legacy = SOURCE.decode().replace("\r\n", "\n")
         with chdir(self.root):
             for mode in ("EXACT_REPLACE", "exact-replace", "whole_file", "", None, True, ["exact_replace"]):
-                with self.subTest(mode=mode), patch.dict(os.environ, AXIOS_ROLE="executor"):
+                with self.subTest(mode=mode), patch.dict(os.environ, COMMITVERDICT_ROLE="executor"):
                     config = dict(self.exact_config(exact(OLD, NEW)), edit_mode=mode)
                     stub, briefs = self.stub_native(exact(OLD, NEW))
                     with patch.object(worker, "Native", stub), self.assertRaisesRegex(ValueError, "edit mode"):
@@ -310,7 +310,7 @@ class NativeTests(unittest.TestCase):
                     ("review", True, '```json\n{"approved":true}\n```', BAD_JSON, legacy),
                     ("review", True, exact(OLD, NEW), BAD_SHAPE, legacy)):
                 with self.subTest(role=role, opt_in=opt_in, answer=answer[:30]), \
-                        patch.dict(os.environ, AXIOS_ROLE=role):
+                        patch.dict(os.environ, COMMITVERDICT_ROLE=role):
                     config = self.exact_config(answer)
                     if not opt_in:
                         del config["edit_mode"]
@@ -328,7 +328,7 @@ class NativeTests(unittest.TestCase):
                                                (exact(OLD, NEW), lambda: Path("a.txt").write_bytes(b"drift"),
                                                 "exact_replace", STALE_TARGET),
                                                (exact(OLD, NEW), None, "fuzzy", 28)):
-                with self.subTest(code=code, answer=answer[:30]), patch.dict(os.environ, AXIOS_ROLE="executor"):
+                with self.subTest(code=code, answer=answer[:30]), patch.dict(os.environ, COMMITVERDICT_ROLE="executor"):
                     path = self.root/"config.json"
                     path.write_text(json.dumps(dict(self.exact_config(answer), edit_mode=mode)))
                     stub, _ = self.stub_native(answer, during)
@@ -358,7 +358,7 @@ class NativeTests(unittest.TestCase):
                  (lambda: self.anchored("x", model=dict(external, url="http://10.0.0.1:1/v1")), 28),
                  (lambda: self.anchored("x", model=external, allow_external_transfer=True), 28))
         for index, (make, code) in enumerate(cases):
-            with self.subTest(case=index), chdir(self.root), patch.dict(os.environ, AXIOS_ROLE="executor"):
+            with self.subTest(case=index), chdir(self.root), patch.dict(os.environ, COMMITVERDICT_ROLE="executor"):
                 path = self.root/"config.json"
                 path.write_text(json.dumps(make()))
                 before = Path("a.txt").read_bytes()
@@ -386,7 +386,7 @@ class NativeTests(unittest.TestCase):
                  (loop, "Sure: " + new(NEW), BAD_JSON, SOURCE))
         for url, answer, code, content in cases:
             with self.subTest(url=url, answer=answer[:30]), chdir(self.root), \
-                    patch.dict(os.environ, AXIOS_ROLE="executor"):
+                    patch.dict(os.environ, COMMITVERDICT_ROLE="executor"):
                 config = self.anchored(answer)
                 config["model"] = dict(config["model"], url=url)
                 stub, briefs = self.stub_native(answer)
@@ -405,7 +405,7 @@ class NativeTests(unittest.TestCase):
         from contextlib import chdir
         from unittest.mock import patch
         file = self.root/"a.txt"
-        with chdir(self.root), patch.dict(os.environ, AXIOS_ROLE="executor"):
+        with chdir(self.root), patch.dict(os.environ, COMMITVERDICT_ROLE="executor"):
             config = self.anchored("x")
             stub, _ = self.stub_native(json.dumps({"new": NEW}), lambda: file.write_bytes(SOURCE + b"extra\r\n"))
             with patch.object(worker, "Native", stub):
@@ -418,7 +418,7 @@ class NativeTests(unittest.TestCase):
         # The reviewer sees the edited file, where the anchor may no longer occur.
         for content, answer, code in ((SOURCE, '{"approved":true}', 0), (EXPECTED, '{"approved":false}', 1),
                                       (EXPECTED, json.dumps({"new": NEW}), BAD_SHAPE)):
-            with self.subTest(answer=answer), chdir(self.root), patch.dict(os.environ, AXIOS_ROLE="review"):
+            with self.subTest(answer=answer), chdir(self.root), patch.dict(os.environ, COMMITVERDICT_ROLE="review"):
                 config = self.anchored(answer, content)
                 stub, briefs = self.stub_native(answer)
                 with patch.object(worker, "Native", stub):
@@ -434,13 +434,13 @@ class NativeTests(unittest.TestCase):
         config = self.root/"config.json"
         config.write_text(json.dumps(dict(self.config(exact("SECRET", "x")), edit_mode="exact_replace")))
         run = subprocess.run([sys.executable, worker.__file__, str(config)], cwd=self.root,
-                             env=dict(os.environ, AXIOS_ROLE="executor"), capture_output=True, timeout=30)
+                             env=dict(os.environ, COMMITVERDICT_ROLE="executor"), capture_output=True, timeout=30)
         self.assertEqual((run.returncode, run.stdout, run.stderr), (NO_MATCH, b"", b""))
         self.assertEqual((self.root/"a.txt").read_text(), "old")
 
     def test_demo_exact_mode_is_local_opt_in(self):
         from unittest.mock import patch
-        from axios.controller import demo
+        from commitverdict.controller import demo
         control = self.root/"control"
         local_model = {"model": {"url": "http://127.0.0.1:1/v1", "id": "m"}}
         cloud_model = {"model": {"url": "https://example.invalid/v1", "id": "m"}, "allow_external_transfer": True}
@@ -502,7 +502,7 @@ class NativeTests(unittest.TestCase):
                 state = rpc.status()
                 self.assertEqual(state["sessionId"], session)
                 self.assertFalse(state["isStreaming"])
-                self.assertEqual(state["model"]["provider"], "axios")
+                self.assertEqual(state["model"]["provider"], "commitverdict")
                 self.assertEqual(state["effectivePermissionPreset"], "read-only")
                 self.assertIsInstance(rpc.cancel(), dict)
                 result = rpc.resume()

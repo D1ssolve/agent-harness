@@ -11,8 +11,8 @@ import unittest
 from unittest import mock
 import uuid
 
-from axios.evaluation import registered
-from axios.evaluation.__main__ import main
+from commitverdict.evaluation import registered
+from commitverdict.evaluation.__main__ import main
 
 CANDIDATE = "c" * 40
 POLICY = "d" * 64
@@ -124,7 +124,7 @@ class RegisteredEvaluationTest(unittest.TestCase):
         self.manifest = self.root / "manifest.json"
         self.write_manifest(self.ids)
         for patch in (mock.patch.object(registered, "compare_reports", self.compare),
-                      mock.patch.dict(os.environ, {"AXIOS_OMO_BIN": "/stub/omo", "AXIOS_OMO_HOME": str(self.root)})):
+                      mock.patch.dict(os.environ, {"COMMITVERDICT_OMO_BIN": "/stub/omo", "COMMITVERDICT_OMO_HOME": str(self.root)})):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -165,7 +165,7 @@ class RegisteredEvaluationTest(unittest.TestCase):
         with mock.patch.object(registered, "_server", return_value=self.server), \
                 mock.patch.object(registered.shutil, "which") as which, mock.patch.dict(os.environ), \
                 contextlib.redirect_stdout(out):
-            del os.environ["AXIOS_OMO_BIN"], os.environ["AXIOS_OMO_HOME"]
+            del os.environ["COMMITVERDICT_OMO_BIN"], os.environ["COMMITVERDICT_OMO_HOME"]
             code = main(["run-registered", "--control", str(self.control), "--manifest", str(self.manifest)])
         plan = json.loads(out.getvalue())
         self.assertEqual((code, self.server.calls), (0, []))

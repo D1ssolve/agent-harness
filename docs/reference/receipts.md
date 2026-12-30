@@ -47,6 +47,6 @@ The CLI uses `decision` for external verification and `status` for a managed sum
 
 ## Audit boundaries
 
-`axios audit` accepts a trusted, accepted **external v2** receipt for the installed engine version. It compares supplied identity, policy, scope, isolation and evidence without executing commands or reading the candidate checkout. Success returns `consistent`. It cannot authenticate a forged document or prove the tests were sufficient. Use a trusted artifact store. Recheck the exact revision after changes.
+`commitverdict audit` accepts a trusted, accepted **external v2** receipt for the installed engine version. It compares supplied identity, policy, scope, isolation and evidence without executing commands or reading the candidate checkout. Success returns `consistent`. It cannot authenticate a forged document or prove the tests were sufficient. Use a trusted artifact store. Recheck the exact revision after changes.
 
 [CI enforcement](../integrations/ci.md) · [Managed run recovery](../guides/jobs.md)

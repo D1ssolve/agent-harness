@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from axios import server, workspace
+from commitverdict import server, workspace
 
 
 class ExecutionPlanTests(unittest.TestCase):

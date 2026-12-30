@@ -1,4 +1,4 @@
-# Axios 1.0.0 · Документация
+# CommitVerdict 1.0.1 · Документация
 
 [Первый запуск](../README.ru.md) · [English overview](../README.md) · [Справочник CLI](reference/cli.md) · [Версии](../CHANGELOG.md)
 
@@ -28,6 +28,6 @@
 
 ## Разработка и результаты
 
-[Архитектура](../ARCHITECTURE.md) · [Решение ADR 0001](adr/0001-axios.md) · [Участие в разработке](../CONTRIBUTING.md) · [Инструкции для агентов](../AGENTS.md)
+[Архитектура](../ARCHITECTURE.md) · [Решение ADR 0001](adr/0001-commitverdict.md) · [Участие в разработке](../CONTRIBUTING.md) · [Инструкции для агентов](../AGENTS.md)
 
-[План и ограничения](project/ROADMAP.md) · [Проверки релиза](project/PROGRESS.md)
+[План и ограничения](project/ROADMAP.md) · [Проверки релиза](project/PROGRESS.md) · [Порядок проверки PR](project/PR.md) · [Публикация пакета](project/RELEASE.md)

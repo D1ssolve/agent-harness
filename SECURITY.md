@@ -1,10 +1,10 @@
-# Axios security policy
+# CommitVerdict security policy
 
 ## Report a vulnerability
 
 Please report vulnerabilities privately through GitHub’s **Report a vulnerability** feature on this repository. Avoid public issues for sensitive reports. Include the affected version, file or command, a minimal reproduction and the observed impact. Remove credentials, private code and identifying details. Expect an acknowledgement within a week.
 
-Scope includes Axios’s CLI, profile and receipt handling, controller, executor adapters, MCP server, isolation boundaries, bundled integrations and launchers. Report issues in third-party tools themselves to their maintainers.
+Scope includes CommitVerdict’s CLI, profile and receipt handling, controller, executor adapters, MCP server, isolation boundaries, bundled integrations and launchers. Report issues in third-party tools themselves to their maintainers.
 
 ## Operate the verifier
 

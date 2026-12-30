@@ -2,7 +2,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from axios.omo import workflows
+from commitverdict.omo import workflows
 
 
 class WorkflowPolicyTests(unittest.TestCase):

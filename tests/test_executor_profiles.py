@@ -9,8 +9,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from axios import server
-from axios.executors import codex_task, profiles
+from commitverdict import server
+from commitverdict.executors import codex_task, profiles
 
 
 class EventsTests(unittest.TestCase):

@@ -9,10 +9,10 @@ import tempfile
 import unittest
 import uuid
 
-from axios.evaluation.corpus import audit, candidate_files, export_case, fingerprint
-from axios.evaluation.cases import CASES
-from axios.evaluation.failure_trends import MAX_RUN_ENTRIES, MAX_STATE_BYTES, TrendError, summarize
-from axios.evaluation.paired import compare_reports
+from commitverdict.evaluation.corpus import audit, candidate_files, export_case, fingerprint
+from commitverdict.evaluation.cases import CASES
+from commitverdict.evaluation.failure_trends import MAX_RUN_ENTRIES, MAX_STATE_BYTES, TrendError, summarize
+from commitverdict.evaluation.paired import compare_reports
 
 
 class EvaluationCorpusTests(unittest.TestCase):
@@ -41,7 +41,7 @@ class EvaluationCorpusTests(unittest.TestCase):
 
     def test_runner_uses_real_controller_and_rejects_incomplete_control(self):
         result = subprocess.run(
-            [sys.executable, "-m", "axios.evaluation", "run", "--case", "idempotent-count"],
+            [sys.executable, "-m", "commitverdict.evaluation", "run", "--case", "idempotent-count"],
             cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True,
             check=True, timeout=45,
         )
@@ -146,7 +146,7 @@ class EvaluationCorpusTests(unittest.TestCase):
         repo = Path(__file__).resolve().parents[1]
         first, second = CASES[0], CASES[1]
         result = subprocess.run(
-            [sys.executable, "-m", "axios.evaluation", "run-paired", "--case", second.id, "--case", first.id],
+            [sys.executable, "-m", "commitverdict.evaluation", "run-paired", "--case", second.id, "--case", first.id],
             cwd=repo, text=True, capture_output=True, check=True, timeout=90,
         )
         output = json.loads(result.stdout)
@@ -176,7 +176,7 @@ class EvaluationCorpusTests(unittest.TestCase):
         self.assertEqual(set(comparison["usage_delta_right_minus_left"].values()), {None})
 
         duplicate = subprocess.run(
-            [sys.executable, "-m", "axios.evaluation", "run-paired", "--case", first.id, "--case", first.id],
+            [sys.executable, "-m", "commitverdict.evaluation", "run-paired", "--case", first.id, "--case", first.id],
             cwd=repo, text=True, capture_output=True, timeout=30,
         )
         self.assertEqual(duplicate.returncode, 2)
@@ -375,12 +375,12 @@ class FailureTrendsTests(unittest.TestCase):
             result = summarize(control)
             before = snapshot(control)
             outputs = [subprocess.run(
-                [sys.executable, "-m", "axios.evaluation", "failure-trends", "--control", str(control)],
+                [sys.executable, "-m", "commitverdict.evaluation", "failure-trends", "--control", str(control)],
                 cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True, check=True, timeout=30,
             ).stdout for _ in range(2)]
             self.assertEqual(snapshot(control), before)
             missing = subprocess.run(
-                [sys.executable, "-m", "axios.evaluation", "failure-trends", "--control", str(Path(tmp) / "absent")],
+                [sys.executable, "-m", "commitverdict.evaluation", "failure-trends", "--control", str(Path(tmp) / "absent")],
                 cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True, timeout=30)
         self.assertEqual(result, {
             "version": 1, "runs_considered": 2,

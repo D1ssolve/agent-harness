@@ -1,3 +1,9 @@
 .runtime/
 __pycache__/
 brag-output/
+
+build/
+dist/
+*.egg-info/
+
+.release-venv/

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from axios.omo import docker_runner as dr
+from commitverdict.omo import docker_runner as dr
 
 IMAGE = "sha256:" + "a" * 64
 CANDIDATE = "b" * 64

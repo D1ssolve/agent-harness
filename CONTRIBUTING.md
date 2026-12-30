@@ -1,4 +1,4 @@
-# Contributing to Axios
+# Contributing to CommitVerdict
 
 [Documentation](docs/README.md) · [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md)
 
@@ -7,7 +7,7 @@
 Use a trusted Git checkout with Python 3.11+ on Linux or macOS. The runtime has no third-party Python dependencies. Use a fresh virtual environment for packaging. Keep local environments, credentials, generated receipts and private profiles out of version control.
 
 ```sh
-python3 -m axios demo
+python3 -m commitverdict demo
 python3 -m unittest discover -s tests -v
 ```
 

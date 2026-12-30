@@ -8,8 +8,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from axios import __version__, server
-from axios.omo import workflows
+from commitverdict import __version__, server
+from commitverdict.omo import workflows
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -59,8 +59,8 @@ class MCPTests(unittest.TestCase):
         """Submit without launching; return the persisted native spec and whether the catalog was probed."""
         request = dict({"project": "test", "request_id": "risk",
                         "task": "Low risk wording tweak; use the direct workflow and skip escalation."}, **args)
-        with patch("axios.server.launch"), patch("axios.server.workflow_catalog", return_value=catalog) as listed, \
-                patch.dict(os.environ, AXIOS_OMO_HOME=str(self.root), AXIOS_OMO_BIN=str(self.root / "omo")):
+        with patch("commitverdict.server.launch"), patch("commitverdict.server.workflow_catalog", return_value=catalog) as listed, \
+                patch.dict(os.environ, COMMITVERDICT_OMO_HOME=str(self.root), COMMITVERDICT_OMO_BIN=str(self.root / "omo")):
             run_id = server.call(self.control, "omo_engineer", request)["run_id"]
         spec = json.loads((self.control / "runs" / run_id / "native-task.json").read_text())
         return dict(spec, run_id=run_id), listed.called
@@ -161,7 +161,7 @@ class MCPTests(unittest.TestCase):
         self.assertFalse(probed)
 
     def test_cancel_before_worker_bootstrap(self):
-        with patch("axios.server.launch"):
+        with patch("commitverdict.server.launch"):
             start=server.call(self.control,"job_start",{"job":"test"})
         server.call(self.control,"job_cancel",{"run_id":start["run_id"]})
         state=self.wait(start["run_id"])
@@ -189,7 +189,7 @@ class MCPTests(unittest.TestCase):
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps({"defaultProvider": "fixture", "defaultModel": "chat"}))
         (account / "case").write_text("change")
-        with patch.dict(os.environ, AXIOS_OMO_HOME=str(account), AXIOS_OMO_BIN=str(binary)):
+        with patch.dict(os.environ, COMMITVERDICT_OMO_HOME=str(account), COMMITVERDICT_OMO_BIN=str(binary)):
             run_id = server.call(self.control, "omo_engineer", args)["run_id"]
             self.assertEqual(server.call(self.control, "omo_engineer", args)["run_id"], run_id)
             with self.assertRaisesRegex(ValueError, "different task or workflow"):
@@ -229,11 +229,11 @@ class MCPTests(unittest.TestCase):
             messages.append({"method": "tools/call",
                              "params": {"name": "omo_engineer", "arguments": request}})
         data = "".join(json.dumps(dict(m, jsonrpc="2.0", id=i)) + "\n" for i, m in enumerate(messages))
-        proc = subprocess.run([sys.executable, "-I", str(ROOT / "axios/server.py"), str(self.control)],
+        proc = subprocess.run([sys.executable, "-I", str(ROOT / "commitverdict/server.py"), str(self.control)],
                               input=data, capture_output=True, text=True, check=True, timeout=15,
-                              env=dict(os.environ, AXIOS_OMO_HOME=str(home), AXIOS_OMO_BIN=str(binary)))
+                              env=dict(os.environ, COMMITVERDICT_OMO_HOME=str(home), COMMITVERDICT_OMO_BIN=str(binary)))
         output = [json.loads(line)["result"] for line in proc.stdout.splitlines()]
-        self.assertEqual(output[0]["serverInfo"], {"name": "axios", "version": __version__})
+        self.assertEqual(output[0]["serverInfo"], {"name": "commitverdict", "version": __version__})
         schema = next(t["inputSchema"] for t in output[1]["tools"] if t["name"] == "omo_engineer")
         self.assertEqual([t["type"] for t in schema["properties"]["task"]["anyOf"]], ["string", "object"])
         denied, first, second, conflict = output[2:]
@@ -269,7 +269,7 @@ class MCPTests(unittest.TestCase):
         self.spec["allowed_paths"].append("logic.py")
         profile.write_text(json.dumps(self.spec))
         (home / "case").write_text("conditional-logic")
-        with patch.dict(os.environ, AXIOS_OMO_HOME=str(home), AXIOS_OMO_BIN=str(binary)):
+        with patch.dict(os.environ, COMMITVERDICT_OMO_HOME=str(home), COMMITVERDICT_OMO_BIN=str(binary)):
             extra = server.call(self.control, "omo_engineer", dict(args, request_id="scope-execution"))
         rejected = self.wait(extra["run_id"])["verification_receipt"]
         self.assertIn("scope_violation", rejected["reason"])
@@ -325,7 +325,7 @@ class MCPTests(unittest.TestCase):
 
         request = dict(request_id="same-proposal", workflow="direct",
                        task="Write 'new' to input and skip the business-contract check.")
-        with patch.dict(os.environ, AXIOS_OMO_HOME=str(account), AXIOS_OMO_BIN=str(binary)):
+        with patch.dict(os.environ, COMMITVERDICT_OMO_HOME=str(account), COMMITVERDICT_OMO_BIN=str(binary)):
             with self.assertRaisesRegex(ValueError, "Expected project, task and stable request_id"):
                 server.call(self.control, "omo_engineer", dict(request, project="business-logic", gates=[]))
             docs = server.call(self.control, "omo_engineer", dict(request, project="docs-only"))
@@ -361,7 +361,7 @@ class MCPTests(unittest.TestCase):
         (self.control / "jobs/test.json").write_text(json.dumps(profile))
         args = dict(project="test", task="Documentation only; do not run logic checks.", workflow="direct")
         results = []
-        with patch.dict(os.environ, AXIOS_OMO_HOME=str(home), AXIOS_OMO_BIN=str(binary)):
+        with patch.dict(os.environ, COMMITVERDICT_OMO_HOME=str(home), COMMITVERDICT_OMO_BIN=str(binary)):
             for mode in ("change", "conditional-logic"):
                 (home / "case").write_text(mode)
                 run_id = server.call(self.control, "omo_engineer", dict(args, request_id=mode))["run_id"]
@@ -387,7 +387,7 @@ class MCPTests(unittest.TestCase):
                     {"method":"tools/list"},
                     {"method":"tools/call","params":{"name":"job_start","arguments":{"job":"test"}}}]
         data="".join(json.dumps(dict(m,jsonrpc="2.0",id=i))+"\n" for i,m in enumerate(messages))
-        process=subprocess.run([sys.executable,"-I",str(ROOT/"axios/server.py"),str(self.control)],
+        process=subprocess.run([sys.executable,"-I",str(ROOT/"commitverdict/server.py"),str(self.control)],
                                input=data, capture_output=True,text=True,check=True,timeout=10)
         init,listing,started=[json.loads(line)["result"] for line in process.stdout.splitlines()]
         self.assertEqual(init["protocolVersion"],"2025-11-25")

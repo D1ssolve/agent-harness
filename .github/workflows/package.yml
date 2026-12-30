@@ -1,0 +1,84 @@
+name: Package preview
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and validate distribution metadata
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+          python - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          files = sorted(Path("dist").iterdir())
+          assert len(files) == 2 and {p.suffix for p in files} == {".whl", ".gz"}
+          Path("dist/SHA256SUMS").write_text("".join(
+              f"{sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in files))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-preview
+          path: dist/
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.11", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-preview
+          path: dist
+      - name: Verify artifact hashes and install the wheel
+        shell: bash
+        run: |
+          python - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          root = Path("dist")
+          for row in (root / "SHA256SUMS").read_text().splitlines():
+              expected, name = row.split("  ", 1)
+              assert Path(name).name == name
+              assert sha256((root / name).read_bytes()).hexdigest() == expected
+          PY
+          python -m venv "$RUNNER_TEMP/preview"
+          "$RUNNER_TEMP/preview/bin/python" -m pip install --no-index --no-deps dist/*.whl
+      - name: Check installed entry point outside source tree
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          "$RUNNER_TEMP/preview/bin/commitverdict" --version
+          "$RUNNER_TEMP/preview/bin/commitverdict" demo --summary
+          "$RUNNER_TEMP/preview/bin/commitverdict" demo > demo.json
+          "$RUNNER_TEMP/preview/bin/python" - <<'PY'
+          import json
+          from pathlib import Path
+          result = json.loads(Path("demo.json").read_text())
+          bad, good = result["trials"]
+          assert result["passed"] and bad["decision"] == "exhausted"
+          assert good["decision"] == "accepted" and good["audit"] == "consistent"
+          assert good["requested_sha"] == good["accepted_sha"]
+          PY

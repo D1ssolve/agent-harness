@@ -1,14 +1,14 @@
-# Настройка MCP для Axios
+# Настройка MCP для CommitVerdict
 
 [Документация](../README.md) · [Hermes и OmO](../integrations/hermes.md)
 
-Эту страницу указывает [настройщик](../../axios/setup_hermes.py), когда встречает вручную изменённый YAML. Сервер при инициализации сообщает имя `axios`. В профиле Hermes он зарегистрирован под ключом `engineering`, который используют инструменты интеграции.
+Эту страницу указывает [настройщик](../../commitverdict/setup_hermes.py), когда встречает вручную изменённый YAML. Сервер при инициализации сообщает имя `commitverdict`. В профиле Hermes он зарегистрирован под ключом `engineering`, который используют инструменты интеграции.
 
 ## Автоматическая настройка
 
-Из корня доверенной копии запусти `python3 -I axios/setup_hermes.py configure`. Скрипт создаёт частный профиль `.runtime/hermes-home` и отдельный домашний каталог `.runtime/hermes-user`. Он сохраняет резервную копию при изменении существующего JSON-совместимого профиля. Обычный YAML с ручными изменениями объединяй самостоятельно.
+Из корня доверенной копии запусти `python3 -I commitverdict/setup_hermes.py configure`. Скрипт создаёт частный профиль `.runtime/hermes-home` и отдельный домашний каталог `.runtime/hermes-user`. Он сохраняет резервную копию при изменении существующего JSON-совместимого профиля. Обычный YAML с ручными изменениями объединяй самостоятельно.
 
-Установщик проекта закрепляет Hermes `v0.23.6` на ревизии `a6d60eda2aa6d0bf59189a79647ca8e35600a141`. Самому серверу Axios достаточно Python и окружения нужных проверок.
+Установщик проекта закрепляет Hermes `v0.23.6` на ревизии `a6d60eda2aa6d0bf59189a79647ca8e35600a141`. Самому серверу CommitVerdict достаточно Python и окружения нужных проверок.
 
 ## Ручное объединение
 
@@ -22,16 +22,16 @@ mcp_servers:
     command: /absolute/path/to/python3
     args:
       - "-I"
-      - /absolute/path/to/axios/axios/server.py
-      - /absolute/path/to/axios/.runtime/control
+      - /absolute/path/to/commitverdict/commitverdict/server.py
+      - /absolute/path/to/commitverdict/.runtime/control
     trust: untrusted
     env:
       PATH: /usr/local/bin:/usr/bin:/bin
-      AXIOS_OMO_HOME: /absolute/path/to/home
-      AXIOS_OMO_BIN: /absolute/path/to/omo
+      COMMITVERDICT_OMO_HOME: /absolute/path/to/home
+      COMMITVERDICT_OMO_BIN: /absolute/path/to/omo
 ```
 
-Проверь соединение через `python3 -I axios/setup_hermes.py cli mcp test engineering`. Успешный обмен подтверждает работу транспорта. Для приёмки задания нужны [проверки конкретного изменения](../reference/receipts.md).
+Проверь соединение через `python3 -I commitverdict/setup_hermes.py cli mcp test engineering`. Успешный обмен подтверждает работу транспорта. Для приёмки задания нужны [проверки конкретного изменения](../reference/receipts.md).
 
 ## Задания и профили
 
