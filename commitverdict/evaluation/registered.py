@@ -104,7 +104,7 @@ def _profile(api, control, name):
         "gates": isinstance(gates, list) and len(gates) >= 2,
         "no_worktree_binding": "worktree_binding" not in data,
         "isolation": data.get("isolation", "none") == "none"
-                     or (data.get("native_proposal_only") is True and data.get("isolation") == "bwrap"),
+                     or (data.get("native_proposal_only") is True and data.get("isolation") == "docker"),
     }
     failed = sorted(key for key, ok in checks.items() if not ok)
     if failed:

@@ -152,7 +152,7 @@ def validate(p):
 
             if "observations" in example:
                 obs = example["observations"]
-                _require(isinstance(obs, dict) and all(re.fullmatch(r"exit_[1-9][0-9]{0,2}", k) for k in obs),
+                _require(isinstance(obs, dict) and all(k == "docker_test_failed" or re.fullmatch(r"exit_[1-9][0-9]{0,2}", k) for k in obs),
                          "invalid_observations")
 
     _require(covered_paths == set(p.allowed_paths), "uncovered_path")
@@ -231,6 +231,16 @@ def failures(v, files, check, result):
                 row["example"]["actual"] = sample["observations"][result]
         rows.append(row)
     return rows
+
+
+def expected_counterexample(p, check):
+    """Only a named Docker evidence contract or a trusted host test can calibrate."""
+    if p.isolation != "docker":
+        return "exit_1"
+    config = p.docker_verifier or {}
+    if any(check in config.get(key, {}) for key in ("go_tests", "contract_tests")):
+        return "docker_test_failed"
+    return None
 
 
 def status(raw):

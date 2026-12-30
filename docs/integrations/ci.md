@@ -27,11 +27,20 @@ Only a successful job with a consistent audit for the **current** SHA qualifies 
 
 ## Isolation choices
 
-- **Linux Bubblewrap.** Choose `"isolation": "bwrap"` on a supported host. Configure additional trusted runtime directories in `runtimes` only as needed. Checks run offline. Keep secrets, personal directories and sockets out of mounted paths.
-- **Docker.** Choose `"isolation": "docker"`. Provide `docker_verifier.context` and `docker_verifier.image_id` using a local trusted image ID of the form `sha256:` followed by 64 lowercase hex digits. Provision tools in advance. Checks see a read-only snapshot at `/work` without Git metadata or network. Write temporary output to `/tmp`.
+- **Docker.** Choose `"isolation": "docker"`. Provide `docker_verifier.context` and `docker_verifier.image_id` using a local trusted image ID of the form `sha256:` followed by 64 lowercase hex digits. Provision tools in advance. Checks see a read-only snapshot at `/work` without Git metadata or network. Write temporary output to the private `/step` or `/tmp`.
 - **Host.** The wrapper never passes `--trust-host`. A profile without isolation therefore stops here. Use the [local exercise](../project/VERIFICATION.md) only for trusted inputs.
 
 Do not expose deployment credentials to the checkout or checks. A missing sandbox blocks the job. [CommitVerdict's own CI workflow](../../.github/workflows/ci.yml) tests the implementation across platforms. The wrapper is the component to integrate into your project.
+
+## Migrate a former Bubblewrap profile
+
+Docker is the sole supported confinement backend for managed and external verification. An old `isolation: bwrap` profile or nonempty `runtimes` is rejected before any step runs; it cannot silently fall back to host execution.
+
+1. Build a trusted Linux image containing the exact tools that the old host runtime directories provided. Inspect the **local immutable** image ID and configure `docker_verifier.context` and `docker_verifier.image_id`; runtime pulls and remote daemons remain disallowed.
+2. Set `isolation` to `docker`, remove the old `runtimes` list, and replace host-absolute executable paths with absolute paths in that image. Review the profile and obtain a fresh approval digest and receipt.
+3. Managed offline executors may modify their own disposable copy at `/work`. Only regular-file changes in `allowed_paths` are imported by the controller, followed by Git scope verification; changes to ignored-but-unapproved files, Git metadata, symlinks and special files fail closed. A gate or reviewer gets a distinct read-only snapshot. Put build outputs in `/step` (including `HOME=/step/home`) or bounded `/tmp` (the default `TMPDIR`), not the checked tree. Run the controller as a non-root user; the container step uses a matching non-root UID/GID. No host toolchain, Git metadata, Docker socket or user home is mounted. A managed command must operate offline; provider/API access does not belong inside the worker.
+4. Native proposal mode keeps its exact no-tool provider adapter outside the container with bounded approved context, then verifies the proposed candidate in Docker. A deterministic reviewer can use the Docker step separately. The controller supervisor retains the run lock through Docker cleanup.
+5. Run a positive, negative and unavailable-runner control, and audit the exact candidate. A general nonzero return from a Docker check is opaque; use named test evidence for proven counterexamples. Existing `--trust-host` is only for explicitly trusted local examples, not confinement. Native Windows remains unsupported; WSL2 has not yet been validated.
 
 ## Native Go checks in Docker
 
@@ -56,6 +65,25 @@ Add the following fields to the operator's existing profile. Use the actual immu
 ```
 
 The named test must actually run and reach the expected terminal event, and the package and confirmed container exit must agree. A named failure is `docker_test_failed`; build failures are `docker_build_failed`, absent or contradictory events are `docker_evidence_invalid`, and runner errors remain launch/timeout/cancellation outcomes. Generic shell exit failures are opaque and do not prove an invariant violation. Only a named test failure may satisfy the negative Go calibration. A passing reference must independently pass; skipped tests never qualify. This is event validation from an operator-trusted toolchain, not an attestation that a malicious test or toolchain reported truth. Do not allow candidates to rewrite the test or its harness.
+
+## Named evidence for other toolchains
+
+Go has a specific JSON event parser. A trusted, independently controlled adapter for Python, .NET, a solver or another test tool can instead use `docker_verifier.contract_tests` to explicitly bind a gate to a named test identifier. It must capture candidate stdout/stderr, determine the actual expected assertion/test outcome, and emit **only** one JSON record. Place the executable in the pinned image, not the candidate or writable scratch. The profile's argv and test suite are operator-controlled; this validates the adapter protocol, not truthfulness of a malicious adapter or toolchain.
+
+```json
+{
+  "docker_verifier": {
+    "context": "default",
+    "image_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "contract_tests": {"behavior": "answer-invariant"}
+  },
+  "gates": [
+    {"name": "behavior", "argv": ["/opt/trusted/behavior-check"]}
+  ]
+}
+```
+
+The adapter must emit a record like `{"protocol":"commitverdict-test-v1","test":"answer-invariant","outcome":"fail"}` and exit 1 **only when the named assertion actually failed**; use outcome `pass` and exit 0 for success, or `error` and exit 2 for infrastructure/setup failures. Missing, unexpected, extra or contradictory output rejects the candidate as `docker_evidence_invalid`. Adapter errors are `docker_adapter_error`. Never relabel an arbitrary nonzero process status as a counterexample. You cannot configure both Go and contract evidence for one gate. Only confirmed named failures may drive Docker calibration, scoped feedback, or reviewed regression drafts. Keep the adapter and its named tests outside candidate control.
 
 ## Boards and external runners
 

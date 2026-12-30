@@ -138,6 +138,9 @@ def calibrate(*, profile: Path, repo: Path, output: Path, base: str, bad: str, g
     configured = _load(profile, {"base": base, "candidate": bad}, repo=repo, trust_host=trust_host)
     if expect_failure not in {r["check"] for r in configured.verification["invariants"]}:
         raise ValueError("unknown_control_gate")
+    expected = verification.expected_counterexample(configured, expect_failure)
+    if expected is None:
+        raise ValueError("docker_calibration_requires_named_evidence")
     positive = replace(configured, external={"base": base, "candidate": good})
     loop._validate(positive)
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -147,8 +150,6 @@ def calibrate(*, profile: Path, repo: Path, output: Path, base: str, bad: str, g
         return next((c["result"] for a in receipt["attempts"] for c in a["checks"]
                      if c["name"] == expect_failure), "not_run")
     # Only a specific assertion violation qualifies. A generic sandbox error is inconclusive.
-    expected = ("docker_test_failed" if expect_failure in (configured.docker_verifier or {}).get("go_tests", {})
-                else "exit_1")
     passed = (negative["decision"] == "exhausted" and observed(negative) == expected
               and reference["decision"] == "accepted" and observed(reference) == "pass"
               and all(any(r["check"] == expect_failure for r in attempt["invariants"])

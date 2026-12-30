@@ -169,7 +169,7 @@ Path('answer').write_text(examples[0]['example']['expected'] if examples else 'w
 
     def test_external_docker_confines_review_too(self):
         self.data.update(isolation="docker", docker_verifier={"image_id": "sha256:"+"a"*64, "context": "default"})
-        with mock.patch.object(loop.docker_runner, "check_available"), mock.patch.object(loop.docker_runner, "execute", return_value=loop.docker_runner.ContainerResult(0, "")) as run:
+        with mock.patch.object(loop.docker_runner, "check_available"), mock.patch.object(loop.docker_runner, "supervised", return_value=loop.docker_runner.ContainerResult(0, "")) as run:
             self.assertEqual(self.verify(trust=False)[0], 0)
             self.assertEqual(run.call_count, 2)
             self.assertTrue(all(c.kwargs["readonly_work"] for c in run.call_args_list))

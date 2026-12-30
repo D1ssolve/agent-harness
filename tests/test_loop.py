@@ -15,7 +15,8 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from unittest import mock
 
-from commitverdict.controller import isolation, loop
+from commitverdict.controller import isolation, loop, docker_workspace
+from commitverdict.omo import docker_runner as dr
 from commitverdict.controller.loop import (ConditionalGate, CostStop, Gate, Policy, Route, _admit_tokens,
                                     _metering_by_role, _receipt_failure, cancel, native_diagnostic, run, status)
 from test_omo_chat import FAKE
@@ -30,6 +31,10 @@ def reporting(source, usage):
     return python("import os; from pathlib import Path;"
                   f"Path(os.environ['COMMITVERDICT_METRICS_FILE']).write_text({json.dumps(usage)!r});" + source)
 
+
+DOCKER_IMAGE = os.environ.get("COMMITVERDICT_DOCKER_VERIFIER_IMAGE")
+DOCKER_CONFIG = {"context": os.environ.get("COMMITVERDICT_DOCKER_VERIFIER_CONTEXT", "default"),
+                 "image_id": DOCKER_IMAGE or "sha256:" + "a" * 64}
 
 WRITE = python("from pathlib import Path; Path('value').write_text('42')")
 CHECK = python("from pathlib import Path; assert Path('value').read_text() == '42'")
@@ -614,35 +619,34 @@ class LoopTests(unittest.TestCase):
     def test_isolation_fails_closed_without_dispatch(self):
         marker = self.root / "dispatched"
         touch = Gate("touch", python(f"from pathlib import Path; Path({str(marker)!r}).touch()"))
-        for name, launcher in (("missing", str(self.root / "no-bwrap")), ("unusable", "/usr/bin/false")):
-            with self.subTest(name=name):
-                self.folder = self.root / name
-                with mock.patch.object(isolation, "BWRAP_PATHS", (launcher,)):
+        for reason in ("docker_unavailable", "docker_image_failed", "local_docker_required"):
+            with self.subTest(reason=reason):
+                self.folder = self.root / reason
+                with mock.patch.object(dr, "check_available", side_effect=dr.RunnerError(reason)):
                     s = self.run_job(routes=(Route("touch", touch.argv),), gates=(touch,), reviewer=touch,
-                                     isolation="bwrap")
+                                     isolation="docker", docker_verifier=DOCKER_CONFIG)
                 self.assertEqual(s["status"], "failed")
-                self.assertRegex(s["reason"],
-                    r"^isolation_unavailable/(sandbox_missing|sandbox_unusable|unsupported_platform)$")
+                self.assertEqual(s["reason"], "isolation_unavailable/" + reason)
                 self.assertEqual((s["attempt"], s["metering"]["dispatches"]), (0, 0))
                 self.assertFalse(any(e["stage"] in ("executor", "gate", "review") for e in s["events"]))
                 self.assertFalse(marker.exists())
                 self.assertFalse((self.folder / "clone").exists())
-                self.assertEqual(s["verification_receipt"]["isolation"], "bwrap")
+                self.assertEqual(s["verification_receipt"]["isolation"], "docker")
 
     def test_isolation_mode_is_bound_to_the_persisted_policy(self):
         self.run_job()
         with self.assertRaisesRegex(ValueError, "original"):
-            self.run_job(isolation="bwrap")
+            self.run_job(isolation="docker", docker_verifier=DOCKER_CONFIG)
         self.folder = self.root / "isolated"
-        with mock.patch.object(isolation, "BWRAP_PATHS", ()):
-            self.run_job(isolation="bwrap")
+        with mock.patch.object(dr, "check_available", side_effect=dr.RunnerError("docker_unavailable")):
+            self.run_job(isolation="docker", docker_verifier=DOCKER_CONFIG)
         with self.assertRaisesRegex(ValueError, "original"):
             self.run_job()
 
     def test_rejects_unsafe_isolation_settings(self):
-        cases = [{"isolation": "chroot"}, {"runtimes": ("/opt/python",)}]
-        cases += [{"isolation": "bwrap", "runtimes": (path,)} for path in (
-            "/", "/opt", "/home/user/python", "/tmp/python", "/root/python", "opt/python", "/opt/../home/x")]
+        cases = [{"isolation": "chroot"}, {"isolation": "bwrap"},
+                 {"isolation": "docker"}, {"docker_verifier": DOCKER_CONFIG},
+                 {"isolation": "docker", "docker_verifier": DOCKER_CONFIG, "runtimes": ("/opt/python",)}]
         for changes in cases:
             with self.subTest(**{k: str(v) for k, v in changes.items()}):
                 with self.assertRaises(ValueError):
@@ -650,40 +654,37 @@ class LoopTests(unittest.TestCase):
                 self.assertFalse(self.folder.exists())
 
     def test_sandbox_refuses_mounts_exposing_home_or_controller_state(self):
-        runtime = self.root / "runtime"
-        runtime.mkdir()
-        (self.root / "link").symlink_to(self.repo)
-        home = self.root / "home"
-        home.mkdir()
-        roots = (self.repo, self.folder)
-        with mock.patch.object(isolation, "_PRIVATE", ()), mock.patch.dict(os.environ, {"HOME": str(home)}):
-            self.assertEqual(isolation.mounts((str(runtime),), roots), (os.path.realpath(runtime),))
-            for name, path in (("contains", self.root), ("symlink", self.root / "link"),
-                               ("inside", self.repo), ("home", home)):
-                with self.subTest(configured=name), self.assertRaisesRegex(ValueError, "must not expose"):
-                    isolation.mounts((str(path),), roots)
-            with mock.patch.object(isolation, "_SYSTEM", (str(self.root),)):
-                with self.subTest(built_in="system"), self.assertRaisesRegex(ValueError, "must not expose"):
-                    isolation.mounts((), roots)
-        with self.assertRaisesRegex(ValueError, "approved"):
-            isolation.mounts((str(runtime),), roots)
+        root = (self.root / "sandbox").resolve()
+        root.mkdir()
+        (root / "work").mkdir()
+        (root / "step").symlink_to(self.repo)
+        env = {"HOME": "/step/home", "TMPDIR": "/tmp", "COMMITVERDICT_ROLE": "gate"}
+        with self.assertRaisesRegex(dr.RunnerError, "invalid_session_directory"):
+            dr._plan(root, DOCKER_CONFIG["image_id"], ("/bin/true",), readonly_work=True, step_env=env)
+        (root / "step").unlink(); (root / "step").mkdir()
+        with self.assertRaisesRegex(dr.RunnerError, "invalid_step_environment"):
+            dr._plan(root, DOCKER_CONFIG["image_id"], ("/bin/true",), readonly_work=True,
+                     step_env={**env, "SECRET_TOKEN": "never"})
+        with self.assertRaisesRegex(dr.RunnerError, "invalid_step_environment"):
+            dr._plan(root, DOCKER_CONFIG["image_id"], ("/bin/true",), readonly_work=True,
+                     step_env={**env, "HOME": "/host"})
 
     def test_sandbox_command_mounts_only_the_step(self):
-        tree, step = self.root / "tree", self.root / "step"
-        tree.mkdir()
-        (tree / ".git").write_text("gitdir: /hidden\n")
-        argv = isolation.command("/usr/bin/bwrap", ("/opt/python",), ("/opt/python/bin/python3", "-I"), tree, step)
-        self.assertEqual(argv[-2:], ["/opt/python/bin/python3", "-I"])
-        options = argv[1:-2]
-        for flag in ("--unshare-all", "--die-with-parent", "--new-session"):
-            self.assertIn(flag, options)
-        binds = [tuple(options[i:i + 3]) for i, arg in enumerate(options)
-                 if arg in ("--bind", "--ro-bind", "--ro-bind-try")]
-        self.assertEqual([b[1:] for b in binds if b[0] == "--bind"], [(str(tree), "/work"), (str(step), "/step")])
-        self.assertIn(("--ro-bind", str(tree / ".git"), "/work/.git"), binds)
-        self.assertIn(("--ro-bind", "/opt/python", "/opt/python"), binds)
-        for broad in ("/", "/usr", "/usr/local", "/home", "/tmp", "/run", "/etc"):
-            self.assertNotIn(broad, [b[1] for b in binds])
+        root = (self.root / "sandbox").resolve()
+        root.mkdir()
+        for name in ("work", "step"):
+            (root / name).mkdir()
+        env = {"HOME": "/step/home", "TMPDIR": "/tmp", "COMMITVERDICT_ROLE": "gate"}
+        argv = dr._plan(root, DOCKER_CONFIG["image_id"], ("/bin/true",), readonly_work=True, step_env=env)
+        mounts = [argv[i+1] for i, a in enumerate(argv) if a == "--mount"]
+        self.assertEqual(mounts, [f"type=bind,src={root}/step,dst=/step",
+                                 f"type=bind,src={root}/work,dst=/work,readonly"])
+        for flag in ("--network=none", "--read-only", "--cap-drop=ALL", "--pull=never",
+                     "--security-opt=no-new-privileges:true"):
+            self.assertIn(flag, argv)
+        self.assertIn(dr.step_label(root), argv)
+        self.assertNotIn("--privileged", argv)
+        self.assertNotIn("--user=0:0", argv)
 
     def test_server_binds_isolation_and_excludes_native_jobs(self):
         from commitverdict import server
@@ -692,10 +693,10 @@ class LoopTests(unittest.TestCase):
         command = lambda name, argv: {"name": name, "argv": list(argv)}
         job = {"repo": str(self.repo), "routes": [command("local", WRITE)], "gates": [command("acceptance", CHECK)],
                "reviewer": command("review", CHECK), "allowed_paths": ["value"], "max_attempts": 1,
-               "step_seconds": 3, "total_seconds": 30, "isolation": "bwrap", "runtimes": ["/opt/python"]}
+               "step_seconds": 3, "total_seconds": 30, "isolation": "docker", "docker_verifier": DOCKER_CONFIG}
         parsed = server.policy(job)
-        self.assertEqual((parsed.isolation, parsed.runtimes), ("bwrap", ("/opt/python",)))
-        self.assertEqual(server.policy({**job, "isolation": "none", "runtimes": []}).isolation, "none")
+        self.assertEqual((parsed.isolation, parsed.docker_verifier), ("docker", DOCKER_CONFIG))
+        self.assertEqual(server.policy({**job, "isolation": "none", "runtimes": [], "docker_verifier": None}).isolation, "none")
         with self.assertRaisesRegex(ValueError, "invalid isolation configuration"):
             server.policy({**job, "runtimes": "/opt/python"})
         (control / "jobs" / "iso.json").write_text(json.dumps(
@@ -705,41 +706,38 @@ class LoopTests(unittest.TestCase):
         self.assertFalse((control / "runs").exists())
 
 
-def _processes(token):
-    # Only the spawned descendant carries the token as a whole argument; its parent embeds it in source.
-    found = []
-    for entry in Path("/proc").iterdir():
-        try:
-            if entry.name.isdigit() and token.encode() in (entry / "cmdline").read_bytes().split(b"\0"):
-                found.append(entry.name)
-        except OSError:
-            continue
-    return found
-
-
-class BubblewrapTests(unittest.TestCase):
-    """Real Linux confinement. CI sets COMMITVERDICT_REQUIRE_BWRAP=1 so this class cannot silently skip."""
+class DockerIsolationTests(unittest.TestCase):
+    """Real Docker confinement. CI requires the pinned Python image; no silent skip."""
 
     git = LoopTests.git
     run_job = LoopTests.run_job
+    start_in_background = LoopTests.start_in_background
 
     def setUp(self):
-        try:
-            isolation.locate("bwrap")
-            runtime = os.path.realpath(sys.base_prefix)
-            runtimes = () if runtime == "/usr" or runtime.startswith("/usr/") else (runtime,)
-            isolation.check_mode("bwrap", runtimes)
-        except (isolation.Unavailable, ValueError) as exc:
-            if os.environ.get("COMMITVERDICT_REQUIRE_BWRAP") == "1":
-                self.fail(f"required Bubblewrap check cannot run: {exc}")
-            self.skipTest(f"Bubblewrap unavailable: {exc}")
+        if not DOCKER_IMAGE:
+            if os.environ.get("COMMITVERDICT_REQUIRE_DOCKER") == "1":
+                self.fail("required Docker verifier image not configured")
+            self.skipTest("requires operator-pinned Docker verifier image")
+        dr.check_available(**DOCKER_CONFIG)
         LoopTests.setUp(self)
-        self.exe = os.path.realpath(sys.executable)
-        check = Gate("acceptance", self.python("from pathlib import Path; assert Path('value').read_text() == '42';"
-                                               "(Path.home() / 'scratch').write_text('ok')"))
+        self.exe = "/usr/local/bin/python3"
+        check = Gate("acceptance", self.python("""
+from pathlib import Path
+assert Path('value').read_text() == '42'
+(Path.home() / 'scratch').write_text('ok')
+assert not Path('.git').exists()
+assert not Path('/var/run/docker.sock').exists()
+try:
+    Path('value').write_text('tampered')
+except OSError:
+    pass
+else:
+    raise AssertionError("verifier can write the checked tree")
+assert Path('value').read_text() == '42'
+"""))
         self.policy = replace(self.policy, routes=(Route("local", self.python("from pathlib import Path;"
                               "Path('value').write_text('42')")),), gates=(check,), reviewer=check,
-                              isolation="bwrap", runtimes=runtimes, step_seconds=20, total_seconds=90)
+                              isolation="docker", docker_verifier=DOCKER_CONFIG, step_seconds=20, total_seconds=90)
 
     def python(self, source):
         return (self.exe, "-I", "-c", source)
@@ -751,7 +749,7 @@ class BubblewrapTests(unittest.TestCase):
         launcher.chmod(0o700)
         profile = self.root / "profile.json"
         profile.write_text(json.dumps({
-            "allowed_paths": ["value"], "isolation": "bwrap", "runtimes": self.policy.runtimes,
+            "allowed_paths": ["value"], "isolation": "docker", "docker_verifier": self.policy.docker_verifier,
             "gates": [asdict(self.policy.gates[0])],
             "reviewer": {"name": "review", "argv": self.python("import os; assert os.getcwd() == '/work'")},
             "verification": {"spec": {"goal": "Set value", "criteria": ["Must be 42"]},
@@ -796,7 +794,7 @@ for target in {unrelated!r}:
     assert denied(lambda: open(target).read()), target
 assert denied(lambda: open({str(escape)!r}, 'w').write('x'))
 assert denied(lambda: os.listdir({str(Path.home())!r}))
-assert denied(lambda: open('.git', 'a').write('x'))
+assert not Path('.git').exists()
 assert denied(lambda: socket.create_connection(('127.0.0.1', {port}), timeout=2))
 Path('value').write_text('42')
 """)
@@ -806,31 +804,99 @@ Path('value').write_text('42')
         self.assertEqual(self.git("show", s["commit"] + ":value", cwd=s["worktree"]), b"42")
         self.assertEqual((self.repo / "value").read_text(), "0")
         self.assertEqual(secret.read_text(), "SENSITIVE")
-        self.assertEqual(s["verification_receipt"]["isolation"], "bwrap")
+        self.assertEqual(s["verification_receipt"]["isolation"], "docker")
         self.assertFalse(escape.exists())
         listener.setblocking(False)
         with self.assertRaises(BlockingIOError):
             listener.accept()
 
+    def test_scope_rejects_guest_metadata_and_out_of_scope_files(self):
+        for name, extra, reason in (("git", "Path('.git').write_text('fake')", "unsupported_file_type"),
+                                    ("other", "Path('other').write_text('x')", "scope_violation"),
+                                    ("link", "Path('value').unlink(); Path('value').symlink_to('/etc/passwd')", "unsupported_file_type")):
+            self.folder = self.root / name
+            s = self.run_job(routes=(Route("probe", self.python(
+                "from pathlib import Path; Path('value').write_text('42');" + extra)),), max_attempts=1)
+            self.assertEqual((s["status"], s["reason"]), ("exhausted", "attempt_budget/" + reason))
+            self.assertIsNone(s["commit"])
+            self.assertEqual((self.repo / "value").read_text(), "0")
+
     def test_timeout_kills_every_sandboxed_process(self):
-        token = uuid.uuid4().hex
-        hung = self.python("import subprocess, sys, time;"
-                           f"subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', {token!r}],"
-                           "start_new_session=True); time.sleep(60)")
+        hung = self.python("import subprocess, sys, time; from pathlib import Path;"
+                           "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+                           "start_new_session=True); (Path.home()/'started').touch(); time.sleep(60)")
         outcome = {}
         worker = threading.Thread(target=lambda: outcome.update(
-            self.run_job(routes=(Route("hung", hung),), step_seconds=4, max_attempts=1)))
+            self.run_job(routes=(Route("hung", hung),), step_seconds=6, max_attempts=1)))
         worker.start()
         deadline = time.monotonic() + 10
-        while not _processes(token):
+        started = []
+        while not started:
+            started = list((self.folder / "scratch").glob("*/step/home/started"))
             self.assertLess(time.monotonic(), deadline, "sandboxed descendant never started")
             time.sleep(.02)
+        root = started[0].parents[2].resolve()
+        client = ["docker", "--context", DOCKER_CONFIG["context"]]
+        identity = subprocess.check_output([*client, "ps", "-q", "--no-trunc",
+                                            "--filter", "label=" + dr.step_label(root)], text=True).strip()
+        self.assertRegex(identity, r"^[a-f0-9]{64}$")
         worker.join(30)
+        self.assertFalse(worker.is_alive())
         self.assertEqual(outcome["reason"], "attempt_budget/timeout")
-        deadline = time.monotonic() + 5
-        while _processes(token):
-            self.assertLess(time.monotonic(), deadline, "sandboxed descendant survived the step")
+        check = subprocess.run([*client, "container", "inspect", identity], capture_output=True)
+        self.assertNotEqual(check.returncode, 0, "container and its descendants survived rollback")
+        self.assertFalse(any((self.folder / "scratch").iterdir()))
+
+    def _started_container(self):
+        deadline = time.monotonic() + 10
+        started = []
+        while not started:
+            started = list((self.folder / "scratch").glob("*/step/home/started"))
+            self.assertLess(time.monotonic(), deadline, "sandboxed worker never started")
             time.sleep(.02)
+        root = started[0].parents[2].resolve()
+        client = ["docker", "--context", DOCKER_CONFIG["context"]]
+        identity = subprocess.check_output([*client, "ps", "-q", "--no-trunc", "--filter",
+                                            "label=" + dr.step_label(root)], text=True).strip()
+        self.assertRegex(identity, r"^[a-f0-9]{64}$")
+        return client, identity
+
+    def test_interrupted_docker_controller_recovers_after_supervisor_cleanup(self):
+        hung = self.python("import time; from pathlib import Path; (Path.home()/'started').touch(); time.sleep(60)")
+        policy = replace(self.policy, routes=(Route("hung", hung), self.policy.routes[0]),
+                         step_seconds=8, max_attempts=2)
+        proc = self.start_in_background(policy)
+        client, identity = self._started_container()
+        proc.kill()
+        proc.join(5)
+        # The child supervisor inherits the lock and still owns the container.
+        with self.assertRaises(BlockingIOError):
+            run(self.repo, self.folder, policy)
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                outcome = run(self.repo, self.folder, policy)
+                break
+            except BlockingIOError:
+                self.assertLess(time.monotonic(), deadline, "orphan Docker supervisor did not release lock")
+                time.sleep(.05)
+        self.assertEqual((outcome["status"], outcome["attempt"]), ("accepted", 2), outcome["reason"])
+        self.assertEqual(outcome["verification_receipt"]["attempts"][0]["executor"]["result"], "no_result")
+        self.assertNotEqual(subprocess.run([*client, "container", "inspect", identity],
+                                         capture_output=True).returncode, 0)
+        self.assertFalse(any((self.folder / "scratch").iterdir()))
+
+    def test_cancel_docker_removes_running_container(self):
+        hung = self.python("import time; from pathlib import Path; (Path.home()/'started').touch(); time.sleep(60)")
+        policy = replace(self.policy, routes=(Route("hung", hung),), step_seconds=20, max_attempts=1)
+        proc = self.start_in_background(policy)
+        client, identity = self._started_container()
+        cancel(self.folder)
+        proc.join(15)
+        self.assertEqual(proc.exitcode, 0)
+        self.assertEqual(status(self.folder)["status"], "cancelled")
+        self.assertNotEqual(subprocess.run([*client, "container", "inspect", identity],
+                                         capture_output=True).returncode, 0)
         self.assertFalse(any((self.folder / "scratch").iterdir()))
 
 

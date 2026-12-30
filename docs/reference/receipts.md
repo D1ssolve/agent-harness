@@ -27,8 +27,8 @@ The CLI uses `decision` for external verification and `status` for a managed sum
 | Check status | Raw result | Meaning |
 | --- | --- | --- |
 | `passed` | `pass` | Command returned zero |
-| `failed` | `exit_1` or `docker_test_failed` | Failed check; for structured Docker Go evidence, the expected named test reached a failure event. |
-| `error` | `docker_check_failed`, `docker_build_failed`, `docker_evidence_invalid`, `launch_error` | Opaque command failure, compile/setup failure, missing or inconsistent events, or runner failure. None confirms a named invariant violation. |
+| `failed` | `exit_1` or `docker_test_failed` | Failed check; for structured Docker Go evidence, the expected named test reached a failure event or trusted named adapter reported failure. |
+| `error` | `docker_check_failed`, `docker_build_failed`, `docker_evidence_invalid`, `docker_adapter_error`, `launch_error` | Opaque command failure, compile/setup failure, missing or inconsistent events, adapter setup error, or runner failure. None confirms a named invariant violation. |
 | `unknown` | `exit_3` or `no_result` | Insufficient evidence |
 | `error` | Other errors | Inspect execution and time limits |
 | `not_run` | `not_run` | No result from this step |

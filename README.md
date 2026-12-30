@@ -28,7 +28,7 @@ Commit / patch  ------>  [Admission + scope check]
 
 The [P&ID-inspired engineering flow](docs/architecture/PID.md) documents the interlocks and controlled feedback loop. External `verify` is one attempt; registered jobs may retry only within their policy, rerunning the checks on the new candidate.
 
-**1.1.1 release candidate (unpublished)** · Python 3.11+ · Git · Linux and macOS · [Evidence and previous verified snapshot](docs/project/PROGRESS.md)
+**1.2.0 release candidate (unpublished)** · Python 3.11+ · Git · Linux and macOS · [Evidence and previous verified snapshot](docs/project/PROGRESS.md)
 
 ## 60-second quickstart
 
@@ -50,11 +50,11 @@ From a trusted checkout, you can instead run `python3 -m commitverdict demo --su
 
 The visible test only checks eight items. The first candidate returns zero pages for one item. CommitVerdict records the rejected candidate and demonstrates the known fix under independent checks. The report shows the requested and accepted Git SHAs.
 
-## Engineering methods in 1.1.1
+## Engineering methods in 1.2.0
 
 | Method | What you actually get | Maturity |
 | --- | --- | --- |
-| P&ID and fail-closed v2 | Explicit stages, required gates, scoped diffs, audit bound to the candidate SHA | Core; merged 1.1.0 passed 40 CI checks; 1.1.1 adds named native Go evidence |
+| P&ID and fail-closed v2 | Explicit stages, required gates, scoped diffs, audit bound to the candidate SHA | Core; merged 1.1.1 passed 43 CI checks; 1.2.0 consolidates isolation in Docker |
 | SDD and invariants | Structured criteria, rule-to-check mappings, risk admission and approvals | Core; Markdown line coverage and strict coverage option; review required |
 | Ontology / JSON-LD | A machine-readable graph of criteria, invariants and checks | Implemented export, not an inference engine |
 | Logical-fallacy challenges | Ambiguity prompts and counter-scenarios for identity, concurrency, thresholds and other keyword categories | Expanded bounded heuristic; flags sources, not a general fallacy detector |

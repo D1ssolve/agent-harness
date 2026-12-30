@@ -126,7 +126,7 @@ class CalibrationTests(unittest.TestCase):
     def run_mock(self, root, **kwargs):
         if kwargs["argv"][0] == "/bin/sh":
             return dr.ContainerResult(0, "")
-        self.assertTrue(kwargs["capture_result"])
+        self.assertTrue(kwargs["readonly_work"])
         source = (root / "work" / "answer.go").read_text()
         if "missing" in source:
             return dr.ContainerResult(1, '{"Action":"build-fail","ImportPath":"example.com/control"}')
@@ -139,7 +139,7 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(receipt["attempts"][0]["checks"][0]["result"], verdict)
 
     def test_controller_calibrates_named_failure_only(self):
-        with mock.patch.object(dr, "check_available"), mock.patch.object(dr, "execute", side_effect=self.run_mock):
+        with mock.patch.object(dr, "check_available"), mock.patch.object(dr, "supervised", side_effect=self.run_mock):
             good = self.verify(self.good, "good")
             self.assertEqual(good["accepted_sha"], self.good)
             self.assertEqual(external.audit(external.Change(base=self.base, candidate=self.good), profile=self.profile,
@@ -153,7 +153,7 @@ class CalibrationTests(unittest.TestCase):
             self.assertTrue(self.calibrate(self.bad, "calibration")["passed"])
             self.assertFalse(self.calibrate(self.build, "build-calibration")["passed"])
         with mock.patch.object(dr, "check_available"), mock.patch.object(
-                dr, "execute", side_effect=dr.RunnerError("docker_session_unconfirmed")):
+                dr, "supervised", side_effect=dr.RunnerError("docker_session_unconfirmed")):
             unavailable = self.verify(self.bad, "unavailable")
             self.assert_not_accepted(unavailable, "launch_error")
             self.assertEqual(unavailable["counterexamples"], [])

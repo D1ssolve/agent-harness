@@ -68,13 +68,15 @@ def draft(*, profile: Path, receipt: Path, repo: Path, invariant: str, output: P
     rules = [r for r in verification.applicable(p.verification, paths) if r["id"] == invariant]
     _require(len(rules) == 1 and "example" in rules[0], "no_approved_example")
     rule = rules[0]
+    failure = verification.expected_counterexample(p, rule["check"])
+    _require(failure is not None, "not_observed_regression")
     expected = []
     target = None
     for role, gate, required in verification.check_plan(p, paths):
         if target is not None:
             result = "not_run"
         elif role == "gate" and gate.name == rule["check"] and required:
-            result, target = "exit_1", gate
+            result, target = failure, gate
         else:
             result = "pass" if required else "not_applicable"
         expected.append({"role": role, "name": gate.name, "result": result, "status": verification.status(result)})
@@ -83,8 +85,8 @@ def draft(*, profile: Path, receipt: Path, repo: Path, invariant: str, output: P
              and row.get("invariants") == expected_evidence
              and saved.get("unverified_properties") == [r["id"] for r in expected_evidence if r["result"] != "pass"]
              and invariant in saved["unverified_properties"]
-             and row.get("rollback_reason") == f"gate/{target.name}/exit_1"
-             and saved.get("reason") == f"attempt_budget/gate/{target.name}/exit_1", "not_observed_regression")
+             and row.get("rollback_reason") == f"gate/{target.name}/{failure}"
+             and saved.get("reason") == f"attempt_budget/gate/{target.name}/{failure}", "not_observed_regression")
 
     # This is a draft of the operator-owned example and rule, never values from
     # saved counterexamples/raw feedback. Do not carry observation strings,

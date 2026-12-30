@@ -18,7 +18,7 @@ python3 -m commitverdict evaluate run-paired --case page-count
 
 ## Calibrate an individual test
 
-Use the [worked example](../project/VERIFICATION.md). Pick two commits on the same base, a known defect and a reference. `calibrate` must observe `exit_1` from the requested invariant check on the defect, a pass on the reference and an accepted reference. Timeouts, missing tests, earlier failing gates and generic Docker failures do not qualify. A runner that also returns 1 for infrastructure problems can invalidate the experiment.
+Use the [worked example](../project/VERIFICATION.md). Pick two commits on the same base, a known defect and a reference. `calibrate` must observe `exit_1` from a trusted host test or `docker_test_failed` from a configured named Docker test (see [CI guide](../integrations/ci.md)) from the requested invariant check on the defect, a pass on the reference and an accepted reference. Timeouts, missing tests, earlier failing gates and generic Docker failures do not qualify. A runner that also returns 1 for infrastructure problems can invalidate the experiment.
 
 ## Counterexamples and formal checks
 

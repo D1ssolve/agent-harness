@@ -11,7 +11,7 @@ python3 -m commitverdict demo
 python3 -m unittest discover -s tests -v
 ```
 
-Install the Go SDK for Go fixtures. Some tests require Hermes, Docker or Linux Bubblewrap. Read skip reasons. The [CI workflow](.github/workflows/ci.yml) also runs a dedicated Linux isolation job. A skipped test is not a passing integration test.
+Install the Go SDK for Go fixtures. Some tests require Hermes or Docker. Read skip reasons. The [CI workflow](.github/workflows/ci.yml) also runs dedicated real Docker isolation and Go evidence jobs. A skipped test is not a passing integration test.
 
 Enable the repository secret scan before committing.
 

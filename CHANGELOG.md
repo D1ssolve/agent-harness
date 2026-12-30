@@ -1,6 +1,13 @@
 # CommitVerdict releases
 
-## 1.1.1 · Release candidate (not yet published)
+## 1.2.0 · Release candidate (not yet published)
+
+- Unify confinement on local pinned-image Docker. Reject former Bubblewrap profiles and host runtime mounts with a migration error, rather than fall back to bare execution.
+- Run managed offline workers in disposable writable copies; import only allowed regular-file changes, then validate the committed diff. Gates and independent review get separate read-only copies with private step data and bounded scratch.
+- Preserve native proposal/no-tool provider adapters, counterexample feedback for verified failures, bounded receipts, and exact-SHA external calibration. Add a strict named test contract for trusted non-Go adapters and permit reviewed regression drafts from named Docker failures. The Docker supervisor retains the run lock through container teardown.
+- Replace the former Linux isolation CI job with real Docker managed/external/recorded-proposal parity tests. Operator must update any required branch-protection check name without removing protection before the replacement succeeds.
+
+## 1.1.1 · Merged (not published)
 
 - Operator-controlled bounded executable temporary storage for native compiler/test processes in read-only Docker verifiers; existing default stays unchanged.
 - Optional named Go JSON test evidence rejects missing, skipped, unexpected, or contradictory results. Only the expected named test failure can satisfy Docker calibration; build and launch failures cannot.

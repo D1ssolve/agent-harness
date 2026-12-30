@@ -30,29 +30,31 @@ jobs:
       - name: Unit tests
         run: python -m unittest discover -s tests -v
 
-  linux-isolation:
-    name: Linux Bubblewrap isolation
-    # Pinned: Ubuntu 24.04 confines unprivileged user namespaces through AppArmor, and this job
-    # must not relax that. 22.04 runs the distro's unprivileged Bubblewrap with stock settings.
-    runs-on: ubuntu-22.04
+  docker-isolation:
+    name: Docker isolation (Linux)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Bubblewrap
+      - name: Provision trusted Python verifier image
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends bubblewrap
+          ref="python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76"
+          docker pull "$ref"
+          image="$(docker image inspect --format '{{.Id}}' "$ref")"
+          [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "COMMITVERDICT_DOCKER_VERIFIER_IMAGE=$image" >> "$GITHUB_ENV"
       - name: Configure git identity for fixture commits
         run: |
           git config --global user.name ci
           git config --global user.email ci@localhost
-      - name: Real sandbox checks (fail instead of skipping)
+      - name: Real managed and external confinement, recorded proposal, cleanup
         env:
-          COMMITVERDICT_REQUIRE_BWRAP: "1"
+          COMMITVERDICT_REQUIRE_DOCKER: "1"
+          COMMITVERDICT_DOCKER_VERIFIER_CONTEXT: default
           PYTHONPATH: tests
-        run: python -m unittest -v test_loop test_native_proposal
+        run: python -m unittest -v test_loop.DockerIsolationTests test_native_proposal.ProposalPipeline test_native_proposal.DockerProposalPipeline test_native_proposal.RecordedProposalPipeline test_docker_workspace test_docker_runner test_docker_contract_evidence
 
   native-go-docker:
     name: Native Go Docker evidence

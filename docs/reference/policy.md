@@ -23,8 +23,8 @@ Findings include possible misinterpretations of identity, concurrency, threshold
 | `conditional_gates` | Optional checks with `name`, `argv` and `paths`. The actual diff activates them. |
 | `reviewer` | A separate named command after the required checks. Give it a distinct name. |
 | `verification` | The v2 contract described below. |
-| `isolation` | `none` by default, `bwrap` on Linux or `docker` with a pinned verifier. See [CI](../integrations/ci.md). |
-| `runtimes`, `docker_verifier` | Mode-specific runtime mounts or Docker context, image ID, optional bounded executable tmpfs and named Go test evidence ([CI guide](../integrations/ci.md)). |
+| `isolation` | `none` by default, or `docker` with a pinned verifier (sole isolation backend). See [CI](../integrations/ci.md). |
+| `runtimes`, `docker_verifier` | Former nonempty host runtime mounts are rejected; Docker context, image ID, optional bounded executable tmpfs, named Go test evidence or trusted adapter test contract ([CI guide](../integrations/ci.md)). |
 | `step_seconds`, `total_seconds` | Positive deadlines. The total includes preparing and checking the candidate. |
 
 The external CLI supplies its own executor placeholder, repository and attempt limit. Keep `repo`, `routes`, `executor` and `max_attempts` out of this profile. [Registered jobs](../guides/jobs.md) provision them separately.
@@ -43,7 +43,7 @@ The external CLI supplies its own executor placeholder, repository and attempt l
 }
 ```
 
-Omit `paths` for a rule that covers the full allowed scope. A conditional check must cover all files of its rule. Optional `description`, `risk` and `example` give context. A compact example can map a code such as `exit_1` to an operator-defined observation in `observations`. Only include synthetic values safe to show the next executor. A mapped observation is a label supplied by the operator.
+Omit `paths` for a rule that covers the full allowed scope. A conditional check must cover all files of its rule. Optional `description`, `risk` and `example` give context. A compact example can map a code such as `exit_1` or `docker_test_failed` to an operator-defined observation in `observations`. Only include synthetic values safe to show the next executor. A mapped observation is a label supplied by the operator.
 
 ## Choose the risk level
 
@@ -82,7 +82,7 @@ commitverdict regression-draft --repo REPO --profile ORIGINAL_PROFILE \
 ```
 
 The command requires exact source-profile fingerprints and the explicit
-`exit_1` outcome from the expected applicable gate in the single rejected
+`exit_1` outcome for a trusted host test or `docker_test_failed` for a configured named Docker test from the expected applicable gate in the single rejected
 attempt; skipped, cancelled, infrastructure and inconclusive results do not
 qualify. A failed gate alone cannot prove the specific profile example was executed or was the case that failed. The operator reviews that link before any reuse. It copies the example's input and expected value from the **trusted
 profile**, never from arbitrary receipt counterexamples, hidden test output,

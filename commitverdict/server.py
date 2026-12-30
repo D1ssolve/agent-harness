@@ -205,7 +205,7 @@ def start_job(control, args, task=None, workflow="direct", plan=None, keep_open=
     proposal = data.get("native_proposal_only") is True
     if proposal and (interactive or baseline is None or "worktree_binding" in data or workflow != "direct"
                      or plan is not None or keep_open or auto_intent is not None or contract is not None
-                     or data.get("isolation") not in ("bwrap", "docker")):
+                     or data.get("isolation") != "docker"):
         # First scope: an operator-registered, noninteractive direct baseline with disposable offline verification.
         raise ValueError("native_proposal_unsupported")
     block_mcp = data.get("native_block_mcp", False)
