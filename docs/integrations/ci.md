@@ -33,6 +33,30 @@ Only a successful job with a consistent audit for the **current** SHA qualifies 
 
 Do not expose deployment credentials to the checkout or checks. A missing sandbox blocks the job. [CommitVerdict's own CI workflow](../../.github/workflows/ci.yml) tests the implementation across platforms. The wrapper is the component to integrate into your project.
 
+## Native Go checks in Docker
+
+The default temporary mount remains unchanged. A verifier that needs to execute compiler-generated test binaries can explicitly opt in to executable temporary storage (64–768 MiB), while the image, worktree, network, unprivileged user, capabilities and resource limits remain restricted. The runner sets `GOCACHE=/tmp/go-build` and `GOTMPDIR=/tmp`; provision toolchains and any offline modules in the trusted image beforehand. No host cache or Docker socket is mounted.
+
+Add the following fields to the operator's existing profile. Use the actual immutable local image ID, module package and named test. The test and any runner must be operator-owned and outside the candidate's allowed change scope.
+
+```json
+{
+  "docker_verifier": {
+    "context": "default",
+    "image_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "exec_tmpfs_mib": 512,
+    "go_tests": {
+      "invariant": {"package": "example.com/control", "test": "TestInvariant"}
+    }
+  },
+  "gates": [
+    {"name": "invariant", "argv": ["/usr/local/go/bin/go", "test", "-json", "-count=1", "-run", "^TestInvariant$", "."]}
+  ]
+}
+```
+
+The named test must actually run and reach the expected terminal event, and the package and confirmed container exit must agree. A named failure is `docker_test_failed`; build failures are `docker_build_failed`, absent or contradictory events are `docker_evidence_invalid`, and runner errors remain launch/timeout/cancellation outcomes. Generic shell exit failures are opaque and do not prove an invariant violation. Only a named test failure may satisfy the negative Go calibration. A passing reference must independently pass; skipped tests never qualify. This is event validation from an operator-trusted toolchain, not an attestation that a malicious test or toolchain reported truth. Do not allow candidates to rewrite the test or its harness.
+
 ## Boards and external runners
 
 A task board such as Multica can invoke a trusted CI job and record the expected SHA, decision and a private reference to the receipt. It does not need to send credentials or task history to CommitVerdict.

@@ -1,6 +1,12 @@
 # CommitVerdict releases
 
-## 1.1.0 · Release candidate (not yet published)
+## 1.1.1 · Release candidate (not yet published)
+
+- Operator-controlled bounded executable temporary storage for native compiler/test processes in read-only Docker verifiers; existing default stays unchanged.
+- Optional named Go JSON test evidence rejects missing, skipped, unexpected, or contradictory results. Only the expected named test failure can satisfy Docker calibration; build and launch failures cannot.
+- Reconcile the public evidence with the merged 1.1.0 CI and scoped Go/WASM live trial; earlier receipts require fresh verification for 1.1.1.
+
+## 1.1.0 · Merged (not published)
 
 - Traceable Markdown specification drafts with source line coverage, explicit unmapped material, strict coverage mode and additional operator review prompts.
 - Draft reviewed regression rules from trusted negative external receipts; no automatic activation or disclosure of hidden test output.

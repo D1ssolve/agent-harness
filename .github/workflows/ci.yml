@@ -54,6 +54,27 @@ jobs:
           PYTHONPATH: tests
         run: python -m unittest -v test_loop test_native_proposal
 
+  native-go-docker:
+    name: Native Go Docker evidence
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Provision Go verifier image
+        run: |
+          ref="golang:1.26.1-alpine@sha256:2389ebfa5b7f43eeafbd6be0c3700cc46690ef842ad962f6c5bd6be49ed82039"
+          docker pull "$ref"
+          image="$(docker image inspect --format '{{.Id}}' "$ref")"
+          [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "COMMITVERDICT_DOCKER_GO_IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Real native Go positive, negative, build and launch controls
+        env:
+          PYTHONPATH: tests
+          COMMITVERDICT_DOCKER_VERIFIER_CONTEXT: default
+        run: python -m unittest -v test_docker_go_evidence.CalibrationTests.test_real_native_go_calibration
+
   secrets:
     runs-on: ubuntu-latest
     steps:

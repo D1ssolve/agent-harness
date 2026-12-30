@@ -21,7 +21,7 @@ if __name__ != "__main__":
     # The standalone step supervisor (python -I loop.py) only launches already prepared argv.
     from commitverdict import verification
     from commitverdict.controller import isolation
-    from commitverdict.omo import docker_runner
+    from commitverdict.omo import docker_runner, go_test_evidence
     from commitverdict.omo.hermes_budget import HermesBudget, HermesBudgetStop
 
 
@@ -107,10 +107,25 @@ def _validate(p: Policy):
     docker = p.docker_verifier
     if p.isolation == "docker":
         if ((not p.native_proposal_only and not p.external) or not isinstance(docker, dict)
-                or set(docker) != {"context", "image_id"}
+                or not {"context", "image_id"} <= set(docker) <= {"context", "image_id", "exec_tmpfs_mib", "go_tests"}
                 or not isinstance(docker["context"], str) or not docker_runner.CONTEXT.fullmatch(docker["context"])
                 or not isinstance(docker["image_id"], str) or not docker_runner.IMAGE.fullmatch(docker["image_id"])):
             raise ValueError("docker isolation requires a native proposal and a pinned local verifier")
+        if "exec_tmpfs_mib" in docker and (type(docker["exec_tmpfs_mib"]) is not int
+                or not 64 <= docker["exec_tmpfs_mib"] <= 768):
+            raise ValueError("invalid executable tmpfs")
+        targets = docker.get("go_tests", {})
+        commands = {g.name: g for g in (*p.gates, *(r.gate for r in p.conditional_gates))}
+        if not isinstance(targets, dict) or any(name not in commands or not go_test_evidence.valid_target(target)
+                for name, target in targets.items()):
+            raise ValueError("invalid Go test evidence target")
+        for name, target in targets.items():
+            argv = commands[name].argv
+            if (len(argv) < 5 or Path(argv[0]).name != "go" or argv[1] != "test"
+                    or "-json" not in argv or "-count=1" not in argv
+                    or "-run" not in argv or argv.index("-run") + 1 >= len(argv)
+                    or argv[argv.index("-run") + 1] != "^" + target["test"] + "$"):
+                raise ValueError("Go test evidence requires explicit uncached named JSON tests")
     elif docker is not None:
         raise ValueError("docker verifier requires docker isolation")
     for path in p.allowed_paths:
@@ -250,7 +265,7 @@ def check_feedback(value):
     stage, name, result = (value.get(key) for key in ("stage", "check", "result"))
     if (stage not in ("gate", "review") or not isinstance(name, str)
             or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", name)
-            or not isinstance(result, str) or (result != "docker_check_failed"
+            or not isinstance(result, str) or (result != "docker_test_failed"
                 and not re.fullmatch(r"exit_[1-9][0-9]{0,2}", result))):
         return None
     feedback = {"stage": stage, "check": name, "result": result}
@@ -606,10 +621,16 @@ def _docker_gate(folder, state, cmd, checkout, seconds, config, role="gate"):
             if remaining < 1:
                 verdict = "timeout"
             else:
-                docker_runner.execute(root, **config, argv=cmd.argv,
+                target = config.get("go_tests", {}).get(cmd.name) if role == "gate" else None
+                options = {key: config[key] for key in ("context", "image_id", "exec_tmpfs_mib") if key in config}
+                # Confirm the guest actually exited even for opaque commands. An opaque
+                # nonzero exit is not sufficient evidence for a named counterexample.
+                result = docker_runner.execute(root, **options, argv=cmd.argv,
                                       timeout=min(90, int(remaining)), readonly_work=True,
-                                      cancelled=lambda: _cancelled(folder, state))
-                verdict = "pass" if time.time() < deadline else "timeout"
+                                      cancelled=lambda: _cancelled(folder, state), capture_result=True)
+                verdict = ("timeout" if time.time() >= deadline else
+                           go_test_evidence.classify(result, target) if target else
+                           "pass" if result.exit_code == 0 else "docker_check_failed")
     except docker_runner.RunnerError as exc:
         verdict = {"docker_session_failed": "docker_check_failed", "docker_session_timeout": "timeout",
                    "docker_session_cancelled": "cancelled"}.get(str(exc), "launch_error")
@@ -733,7 +754,7 @@ def _receipt_failure(attempt, route, reviewer):
     """Describe observed failure without trusting route labels or parsing arbitrary tool output."""
     def classify(step, command, phase):
         result = step["result"]
-        if not isinstance(result, str) or (result not in _STEP_FAILURES and result != "docker_check_failed"
+        if not isinstance(result, str) or (result not in _STEP_FAILURES and result not in {"docker_check_failed", "docker_test_failed", "docker_build_failed", "docker_evidence_invalid"}
                                           and not re.fullmatch(r"exit_[1-9][0-9]{0,2}", result)):
             return None
         code = "result_not_recorded" if result == "no_result" else result
@@ -962,7 +983,7 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
     jail = None
     if p.isolation == "docker":
         try:
-            docker_runner.check_available(**p.docker_verifier)
+            docker_runner.check_available(context=p.docker_verifier["context"], image_id=p.docker_verifier["image_id"])
         except docker_runner.RunnerError as exc:
             return _finish(folder, state, "failed", "isolation_unavailable/" + str(exc), policy=p)
     elif p.isolation == "bwrap":
