@@ -16,7 +16,9 @@ from commitverdict import server
 from commitverdict.controller import loop, native_task
 
 ADAPTER = str(Path(native_task.__file__).resolve())
-BWRAP = sys.platform.startswith("linux") and shutil.which("bwrap") is not None
+DOCKER_IMAGE = os.environ.get("COMMITVERDICT_DOCKER_VERIFIER_IMAGE")
+DOCKER_CONFIG = {"context": os.environ.get("COMMITVERDICT_DOCKER_VERIFIER_CONTEXT", "default"),
+                 "image_id": DOCKER_IMAGE or "sha256:" + "a" * 64}
 # Exact controller-captured synthetic output; no provider runs in this test.
 RECORDED = b'{"solution.py": "def export_status(items):\\n    if not items:\\n        return \'empty\'\\n    return \'ready\'\\n"}'
 RECORDED_SHA256 = "03cb9c7b734a8d3c3794bde7e44ccf68192e228eb4042c2c132746755ec6c81f"
@@ -170,7 +172,7 @@ class WrappingDecision(Temp):
         with self.assertRaises(ValueError):
             loop._execute(self.root / "run", None, {}, gate, self.root, "gate", 1, native={})
 
-    def test_policy_requires_bwrap_and_boolean(self):
+    def test_policy_requires_docker_and_boolean(self):
         policy = dict(routes=(loop.Route("r", ("/bin/true",)),), gates=(loop.Gate("g", ("/bin/true",)),),
                       reviewer=loop.Gate("v", ("/bin/true",)), allowed_paths=("app.py",))
         for value in (True, "yes", 1):
@@ -255,7 +257,7 @@ class ServerModes(Temp):
                "reviewer": {"name": "operator-review", "argv": ["/bin/true"]},
                "allowed_paths": ["app.py"], "max_attempts": 1, "step_seconds": 60, "total_seconds": 300,
                "allow_native_engineering": True, "native_baseline_task": "Set VALUE to 2.",
-               "isolation": "bwrap", "native_proposal_only": True}
+               "isolation": "docker", "docker_verifier": DOCKER_CONFIG, "native_proposal_only": True}
         job.update(changes)
         (control / "jobs" / "base.json").write_text(json.dumps({k: v for k, v in job.items() if v is not None}))
         return control
@@ -267,26 +269,24 @@ class ServerModes(Temp):
         self.assertFalse((control / "runs").exists() and any((control / "runs").iterdir()))
         return str(caught.exception)
 
-    def test_proposal_without_bwrap_is_rejected_before_dispatch(self):
+    def test_proposal_without_docker_is_rejected_before_dispatch(self):
         self.rejected(self.provision(isolation=None))
         self.rejected(self.provision(native_proposal_only="yes", isolation=None))
 
     def test_legacy_baseline_is_unchanged(self):
-        folder = server.start_job(self.provision(isolation=None, native_proposal_only=None), {"job": "base"})
+        folder = server.start_job(self.provision(isolation=None, native_proposal_only=None, docker_verifier=None), {"job": "base"})
         spec = json.loads((folder / "native-task.json").read_text())
         job = json.loads((folder / "job.json").read_text())
         self.assertNotIn("proposal_only", spec)
         self.assertNotIn("native_proposal_only", job)
         self.assertFalse(server.policy(job).native_proposal_only)
 
-    @unittest.skipUnless(BWRAP, "bwrap policy validation needs Linux with bwrap")
     def test_incompatible_modes_are_rejected(self):
         self.assertEqual(self.rejected(self.provision(), "Interactive task"), "native_proposal_unsupported")
         self.assertEqual(self.rejected(self.provision(native_baseline_task=None)), "native_proposal_unsupported")
         self.assertEqual(self.rejected(self.provision(native_proposal_only=None)),
                          "isolation_excludes_native_engineering")
 
-    @unittest.skipUnless(BWRAP, "bwrap policy validation needs Linux with bwrap")
     def test_supported_baseline_binds_exact_adapter(self):
         folder = server.start_job(self.provision(), {"job": "base"})
         self.launch.assert_called_once()
@@ -380,7 +380,7 @@ for line in sys.stdin:
                    "reviewer": {"name": "unused-review", "argv": ["/bin/false"]},
                    "allowed_paths": list(self.sources), "max_attempts": 1, "step_seconds": 20, "total_seconds": 70,
                    "allow_native_engineering": True, "native_baseline_task": self.task,
-                   "isolation": "bwrap", "native_proposal_only": True}
+                   "isolation": "docker", "docker_verifier": DOCKER_CONFIG, "native_proposal_only": True}
         (self.control / "jobs" / "base.json").write_text(json.dumps(profile))
 
     def prepare(self):
@@ -388,13 +388,11 @@ for line in sys.stdin:
                 "COMMITVERDICT_OMO_HOME": str(self.home), "COMMITVERDICT_OMO_BIN": str(self.binary)}):
             return server.start_job(self.control, {"job": "base"})
 
-    def require_bwrap(self):
-        try:
-            loop.isolation.locate("bwrap")
-        except loop.isolation.Unavailable as exc:
-            if os.environ.get("COMMITVERDICT_REQUIRE_BWRAP") == "1":
-                self.fail(f"required Bubblewrap check cannot run: {exc}")
-            self.skipTest(f"Bubblewrap unavailable: {exc}")
+    def require_docker(self):
+        if not DOCKER_IMAGE:
+            if os.environ.get("COMMITVERDICT_REQUIRE_DOCKER") == "1":
+                self.fail("required Docker verifier image not configured")
+            self.skipTest("requires operator-pinned Docker verifier image")
 
 
 class ProposalPipeline(PipelineFixture):
@@ -413,14 +411,14 @@ class ProposalPipeline(PipelineFixture):
         self.assertEqual(json.loads(output.read_text()), {"app.py": "VALUE = 2\n"})
 
     def test_unavailable_isolation_never_calls_the_provider(self):
-        with mock.patch.object(loop.isolation, "locate", side_effect=loop.isolation.Unavailable("fixture")):
+        with mock.patch.object(loop.docker_runner, "check_available", side_effect=loop.docker_runner.RunnerError("fixture")):
             run = self.prepare()
             server.child(run)
         self.assertEqual(loop.status(run / "run")["reason"], "isolation_unavailable/fixture")
         self.assertFalse(self.trace.exists())
 
-    def test_proposal_gate_and_review_with_real_bwrap(self):
-        self.require_bwrap()
+    def test_proposal_gate_and_review_with_real_docker(self):
+        self.require_docker()
         run = self.prepare()
         server.child(run)
         state = loop.status(run / "run")
@@ -455,19 +453,19 @@ class DockerProposalPipeline(PipelineFixture):
 
     def test_docker_gate_result_controls_acceptance(self):
         run = self.prepare()
-        def gate(root, *, context, image_id, argv, timeout, readonly_work, cancelled, capture_result):
+        def gate(root, *, context, image_id, argv, timeout, readonly_work, lock_fd, markers, step_env):
             self.assertEqual((context, image_id), (self.config["context"], self.config["image_id"]))
             self.assertEqual(argv[0], "/bin/sh")
             self.assertTrue(readonly_work)
-            self.assertFalse(cancelled())
+            self.assertFalse(any(Path(p).exists() for p in markers))
             self.assertEqual((root / "work" / "app.py").read_text(), "VALUE = 2\n")
             self.assertFalse((root / "work" / ".git").exists())
-            self.assertEqual([p.name for p in root.iterdir()], ["work"])
-            self.assertTrue(capture_result)
+            self.assertEqual({p.name for p in root.iterdir()}, {"work", "step"})
+            self.assertEqual(step_env["HOME"], "/step/home")
             return loop.docker_runner.ContainerResult(1 if self.reject_gate else 0, "")
         self.reject_gate = False
         with mock.patch.object(loop.docker_runner, "check_available"), \
-                mock.patch.object(loop.docker_runner, "execute", side_effect=gate) as execute:
+                mock.patch.object(loop.docker_runner, "supervised", side_effect=gate) as execute:
             server.child(run)
             accepted = loop.status(run / "run")
             self.assertEqual(accepted["status"], "accepted", accepted["reason"])
@@ -539,7 +537,7 @@ class RecordedProposalPipeline(PipelineFixture):
     reply = RECORDED
 
     def setUp(self):
-        self.require_bwrap()
+        self.require_docker()
         self.assertEqual(hashlib.sha256(self.reply).hexdigest(), RECORDED_SHA256)
         super().setUp()
         self.head = git(self.repo, "rev-parse", "HEAD")
@@ -551,12 +549,12 @@ class RecordedProposalPipeline(PipelineFixture):
         self.addCleanup(self.listener.close)
         self.listener.settimeout(5)
         self.port = self.listener.getsockname()[1]
-        controls = 'test "$PWD" = /work && test -r solution.py && test -x /usr/bin/python3 && test ! -e "$1" && test ! -e "$2"'
+        controls = 'test "$PWD" = /work && test -r solution.py && test -x /usr/local/bin/python3 && test ! -e "$1" && test ! -e "$2"'
         self.write_profile(("controls", ["/bin/sh", "-ec", controls, "sh", str(self.canary), str(self.marker)]),
-                           ("evaluate", ["/usr/bin/python3", "-I", "-B", "-c", GATE_PY,
+                           ("evaluate", ["/usr/local/bin/python3", "-I", "-B", "-c", GATE_PY,
                                          str(self.canary), str(self.marker), str(self.port)]))
 
-    def test_recorded_proposal_with_real_bwrap_gate_and_host_canaries(self):
+    def test_recorded_proposal_with_real_docker_gate_and_host_canaries(self):
         # Host-side controls: the canaries are really there and the listener accepts host connections.
         self.assertEqual(self.canary.read_text(), "synthetic-read-canary\n")
         with socket.create_connection(("127.0.0.1", self.port), timeout=5):

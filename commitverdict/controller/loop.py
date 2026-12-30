@@ -20,8 +20,8 @@ import time
 if __name__ != "__main__":
     # The standalone step supervisor (python -I loop.py) only launches already prepared argv.
     from commitverdict import verification
-    from commitverdict.controller import isolation
-    from commitverdict.omo import docker_runner, go_test_evidence
+    from commitverdict.controller import isolation, docker_workspace
+    from commitverdict.omo import docker_runner, go_test_evidence, contract_evidence
     from commitverdict.omo.hermes_budget import HermesBudget, HermesBudgetStop
 
 
@@ -102,15 +102,15 @@ def _validate(p: Policy):
                 or ("patch_sha256" in ext and len(ext["patch_sha256"]) != 64)):
             raise ValueError("invalid_external_candidate")
     isolation.check_mode(p.isolation, p.runtimes)
-    if type(p.native_proposal_only) is not bool or (p.native_proposal_only and p.isolation not in ("bwrap", "docker")):
-        raise ValueError("native proposal mode requires bwrap or docker isolation")
+    if type(p.native_proposal_only) is not bool or (p.native_proposal_only and p.isolation != "docker"):
+        raise ValueError("native proposal mode requires docker isolation")
     docker = p.docker_verifier
     if p.isolation == "docker":
-        if ((not p.native_proposal_only and not p.external) or not isinstance(docker, dict)
-                or not {"context", "image_id"} <= set(docker) <= {"context", "image_id", "exec_tmpfs_mib", "go_tests"}
+        if (not isinstance(docker, dict)
+                or not {"context", "image_id"} <= set(docker) <= {"context", "image_id", "exec_tmpfs_mib", "go_tests", "contract_tests"}
                 or not isinstance(docker["context"], str) or not docker_runner.CONTEXT.fullmatch(docker["context"])
                 or not isinstance(docker["image_id"], str) or not docker_runner.IMAGE.fullmatch(docker["image_id"])):
-            raise ValueError("docker isolation requires a native proposal and a pinned local verifier")
+            raise ValueError("docker isolation requires a pinned local verifier")
         if "exec_tmpfs_mib" in docker and (type(docker["exec_tmpfs_mib"]) is not int
                 or not 64 <= docker["exec_tmpfs_mib"] <= 768):
             raise ValueError("invalid executable tmpfs")
@@ -119,6 +119,20 @@ def _validate(p: Policy):
         if not isinstance(targets, dict) or any(name not in commands or not go_test_evidence.valid_target(target)
                 for name, target in targets.items()):
             raise ValueError("invalid Go test evidence target")
+        custom = docker.get("contract_tests", {})
+        if (not isinstance(custom, dict) or set(custom).intersection(targets)
+                or any(name not in commands or not contract_evidence.valid_target(target)
+                       for name, target in custom.items())):
+            raise ValueError("invalid adapter test evidence target")
+        # Named evidence is produced by an operator-owned adapter in the image,
+        # never by an executable placed in the candidate or writable scratch.
+        for name in set(targets) | set(custom):
+            argv = commands[name].argv
+            exe = Path(argv[0]) if argv and isinstance(argv[0], str) else None
+            if (exe is None or not exe.is_absolute() or ".." in exe.parts
+                    or exe.parts[1:2] in (("work",), ("step",), ("tmp",), ("proc",),
+                                         ("dev",), ("run",), ("stage",), ("state",))):
+                raise ValueError("named_evidence_requires_image_executable")
         for name, target in targets.items():
             argv = commands[name].argv
             if (len(argv) < 5 or Path(argv[0]).name != "go" or argv[1] != "test"
@@ -521,7 +535,7 @@ def _proposal_setup(folder, state, p):
             "reviewer_outside": _native_adapter(folder, p.reviewer, "review")}
 
 
-def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_env=None, candidate=None, native=None, metrics_sink=None):
+def _execute(folder, lock, state, cmd, cwd, role, seconds, *, docker=None, allowed=(), external=False, extra_env=None, candidate=None, native=None, metrics_sink=None):
     """Run one step. native, only for the exact adapter, runs it unconfined in a private empty cwd
     with controller-written inputs ({env: (filename, bytes)}) and an optional bounded output file."""
     if native is not None and not _native_adapter(folder, cmd, role):
@@ -532,17 +546,20 @@ def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_e
         return "budget"
     started = time.monotonic()
     deadline = min(time.time() + seconds, state["deadline"])
-    metered = role in ("executor", "review")
+    metered = role in ("executor", "review") and not external
     if metered:
         state["metering"]["dispatches"] += 1
         _account(state, {})
     _event(folder, state, role, name=cmd.name)
     with tempfile.TemporaryDirectory(dir=folder / "scratch") as sandbox:
-        private = Path(sandbox)
+        root = Path(sandbox)
+        confined = docker is not None and native is None
+        private = root / "step" if confined else root
+        if confined:
+            private.mkdir(mode=0o700)
         (private / "home").mkdir(mode=0o700)
         (private / "tmp").mkdir(mode=0o700)
-        confined = jail is not None and native is None
-        inside = Path(isolation.STEP) if confined else private
+        inside = Path("/step") if confined else private
         env = _env(inside)
         if extra_env:
             env.update(extra_env)
@@ -569,14 +586,54 @@ def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_e
                 env[variable] = str(private / filename)
             if "output" in native:
                 env[native["output"][0]] = str(private / native["output"][1])
-        argv = isolation.command(*jail, cmd.argv, cwd, private) if confined else cmd.argv
-        spec = dict(argv=argv, env=env, cwd=str(private if native is not None else cwd),
-                    markers=list(map(str, _markers(folder, state))),
-                    deadline=deadline)
-        result = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "_supervise"],
-                                input=json.dumps(spec), capture_output=True, text=True,
-                                pass_fds=(lock,), env=_env(folder))
-        verdict = result.stdout.strip() if result.returncode == 0 else "launch_error"
+        if confined:
+            # A worker writes only a disposable copy. All check/review snapshots are
+            # read-only; build scratch and bounded evidence live in /step or /tmp.
+            verdict = "launch_error"
+            try:
+                docker_workspace.copy_checkout(cwd, root / "work")
+                remaining = deadline - time.time()
+                if remaining < 1:
+                    verdict = "timeout"
+                else:
+                    env.pop("PATH", None)  # The operator-pinned image owns the toolchain.
+                    env["TMPDIR"] = "/tmp"  # Keep the existing bounded noexec default unless opted in.
+                    options = {k: docker[k] for k in ("context", "image_id", "exec_tmpfs_mib") if k in docker}
+                    result = docker_runner.supervised(root, lock_fd=lock, markers=_markers(folder, state),
+                        **options, argv=cmd.argv, timeout=min(90, int(remaining)),
+                        readonly_work=role != "executor", step_env=env)
+                    target = docker.get("go_tests", {}).get(cmd.name) if role == "gate" else None
+                    custom = docker.get("contract_tests", {}).get(cmd.name) if role == "gate" else None
+                    if _cancelled(folder, state):
+                        verdict = "cancelled"
+                    elif time.time() >= deadline:
+                        verdict = "timeout"
+                    elif target:
+                        verdict = go_test_evidence.classify(result, target)
+                    elif custom:
+                        verdict = contract_evidence.classify(result, custom)
+                    elif result.exit_code == 0:
+                        verdict = "pass"
+                        if role == "executor":
+                            docker_workspace.import_changes(cwd, root / "work", allowed,
+                                deadline=deadline, cancelled=lambda: _cancelled(folder, state))
+                    else:
+                        # Opaque nonzero gate/review exits do not assert a counterexample.
+                        verdict = f"exit_{result.exit_code}" if role == "executor" else "docker_check_failed"
+            except docker_workspace.WorkspaceError as exc:
+                verdict = str(exc)
+            except docker_runner.RunnerError as exc:
+                verdict = {"docker_session_timeout": "timeout",
+                           "docker_session_cancelled": "cancelled"}.get(str(exc), "launch_error")
+            except OSError:
+                verdict = "launch_error"
+        else:
+            spec = dict(argv=cmd.argv, env=env, cwd=str(private if native is not None else cwd),
+                        markers=list(map(str, _markers(folder, state))), deadline=deadline)
+            result = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "_supervise"],
+                                    input=json.dumps(spec), capture_output=True, text=True,
+                                    pass_fds=(lock,), env=_env(folder))
+            verdict = result.stdout.strip() if result.returncode == 0 else "launch_error"
         metrics = _metrics(metrics_path) if metered else {}
         if native is not None and "output" in native:
             native["result"] = (_read_bounded(private / native["output"][1], PROPOSAL_RESPONSE_BYTES)
@@ -603,42 +660,6 @@ def _execute(folder, lock, state, cmd, cwd, role, seconds, *, jail=None, extra_e
     return verdict
 
 
-
-def _docker_gate(folder, state, cmd, checkout, seconds, config, role="gate"):
-    """Verify a disposable read-only copy. Do not expose Git, provider credentials, or the host."""
-    if _cancelled(folder, state):
-        return "cancelled"
-    started = time.monotonic()
-    deadline = min(time.time() + seconds, state["deadline"])
-    _event(folder, state, role, name=cmd.name)
-    verdict = "launch_error"
-    try:
-        with tempfile.TemporaryDirectory(dir=folder / "scratch") as sandbox:
-            root = Path(sandbox)
-            shutil.copytree(checkout, root / "work", symlinks=True,
-                            ignore=lambda _path, names: [n for n in names if n.lower() == ".git"])
-            remaining = deadline - time.time()
-            if remaining < 1:
-                verdict = "timeout"
-            else:
-                target = config.get("go_tests", {}).get(cmd.name) if role == "gate" else None
-                options = {key: config[key] for key in ("context", "image_id", "exec_tmpfs_mib") if key in config}
-                # Confirm the guest actually exited even for opaque commands. An opaque
-                # nonzero exit is not sufficient evidence for a named counterexample.
-                result = docker_runner.execute(root, **options, argv=cmd.argv,
-                                      timeout=min(90, int(remaining)), readonly_work=True,
-                                      cancelled=lambda: _cancelled(folder, state), capture_result=True)
-                verdict = ("timeout" if time.time() >= deadline else
-                           go_test_evidence.classify(result, target) if target else
-                           "pass" if result.exit_code == 0 else "docker_check_failed")
-    except docker_runner.RunnerError as exc:
-        verdict = {"docker_session_failed": "docker_check_failed", "docker_session_timeout": "timeout",
-                   "docker_session_cancelled": "cancelled"}.get(str(exc), "launch_error")
-    except OSError:
-        verdict = "launch_error"
-    _event(folder, state, role + "_result", name=cmd.name, result=verdict, metrics=None,
-           elapsed_seconds=round(time.monotonic() - started, 3))
-    return verdict
 
 def _budgeted_step(p, *args, **kwargs):
     """Reserve in the controller, never give the worker the ledger path."""
@@ -747,14 +768,15 @@ _WORKER_FAILURES = {
 _CANDIDATE_FAILURES = frozenset({
     "scope_violation", "no_changes", "proposal_missing", "proposal_rejected", "unsupported_file_type",
 })
-_STEP_FAILURES = frozenset({"no_result", "timeout", "cancelled", "budget", "launch_error", "time_budget"})
+_STEP_FAILURES = frozenset({"no_result", "timeout", "cancelled", "budget", "launch_error", "time_budget",
+                           "scope_violation", "unsupported_file_type"})
 
 
 def _receipt_failure(attempt, route, reviewer):
     """Describe observed failure without trusting route labels or parsing arbitrary tool output."""
     def classify(step, command, phase):
         result = step["result"]
-        if not isinstance(result, str) or (result not in _STEP_FAILURES and result not in {"docker_check_failed", "docker_test_failed", "docker_build_failed", "docker_evidence_invalid"}
+        if not isinstance(result, str) or (result not in _STEP_FAILURES and result not in {"docker_check_failed", "docker_test_failed", "docker_build_failed", "docker_evidence_invalid", "docker_adapter_error"}
                                           and not re.fullmatch(r"exit_[1-9][0-9]{0,2}", result)):
             return None
         code = "result_not_recorded" if result == "no_result" else result
@@ -916,7 +938,7 @@ def _scope(folder, state, commit, allowed):
     return files, "pass"
 
 
-def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
+def _run(repo, folder, p, lock, cancel_file, contract):
     settings = dataclasses.asdict(p)
     for key in ("verification", "external"):
         if settings[key] is None:
@@ -968,10 +990,19 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
     (folder / "home").mkdir(mode=0o700, exist_ok=True)
     (folder / "tmp").mkdir(mode=0o700, exist_ok=True)
     scratch = folder / "scratch"
+    if scratch.is_symlink() or (scratch.exists() and not scratch.is_dir()):
+        raise ValueError("invalid_scratch_directory")
     if scratch.exists():
-        # The supervisor inherits this run's flock, so it has exited before resume.
-        shutil.rmtree(scratch)
-    scratch.mkdir(mode=0o700)
+        # The supervisor inherits the run flock and has finished container cleanup.
+        # Preserve the parent directory identity: Docker Desktop file sharing can
+        # retain a stale bind-mount lookup if it is removed and immediately recreated.
+        for entry in scratch.iterdir():
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+    else:
+        scratch.mkdir(mode=0o700)
     if _cancelled(folder, state):
         return _finish(folder, state, "cancelled", "cancelled", policy=p)
     if stop := _stop_reason(state):
@@ -980,17 +1011,12 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
         state["admission"] = verification.admission(p)
         if state["admission"]["issues"]:
             return _finish(folder, state, "failed", state["admission"]["issues"][0], policy=p)
-    jail = None
     if p.isolation == "docker":
         try:
+            if os.getuid() == 0:
+                raise docker_runner.RunnerError("nonroot_step_owner_required")
             docker_runner.check_available(context=p.docker_verifier["context"], image_id=p.docker_verifier["image_id"])
         except docker_runner.RunnerError as exc:
-            return _finish(folder, state, "failed", "isolation_unavailable/" + str(exc), policy=p)
-    elif p.isolation == "bwrap":
-        try:
-            jail = (isolation.locate(p.isolation), runtimes)
-        except isolation.Unavailable as exc:
-            # Requested confinement is never replaced by bare execution.
             return _finish(folder, state, "failed", "isolation_unavailable/" + str(exc), policy=p)
     if not clone.exists():
         # Clone into a fresh staging directory. Only the completed copy becomes visible.
@@ -1013,8 +1039,6 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
         try:
             # Confinement was located above; refuse here before any context reaches a model.
             proposal = _proposal_setup(folder, state, p)
-            if p.isolation == "docker" and not proposal["reviewer_outside"]:
-                raise ValueError("docker_native_reviewer_required")
         except ValueError as exc:
             return _finish(folder, state, "failed", "native_proposal/" + str(exc), policy=p)
 
@@ -1040,7 +1064,7 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
             commit, verdict = _external_candidate(folder, tree, state, p)
         else:
             verdict = _budgeted_step(p, folder, lock, state, route, tree, "executor", p.step_seconds,
-                                     jail=jail, native=native)
+                                     docker=p.docker_verifier, allowed=p.allowed_paths, native=native)
         if verdict == "pass" and proposal:
             # The controller, not the model, writes validated text into its own disposable worktree.
             verdict = _apply_proposal(tree, native.get("result"), proposal["context"])
@@ -1075,11 +1099,9 @@ def _run(repo, folder, p, lock, cancel_file, contract, runtimes):
                     inspect = _tree(folder, state, f"check-{state['attempt']}-{i}", commit)
                 execute = _budgeted_step if role == "review" else _execute
                 policy_arg = (p,) if role == "review" else ()
-                if p.isolation == "docker" and (role == "gate" or p.external):
-                    verdict = _docker_gate(folder, state, check, inspect, p.step_seconds, p.docker_verifier, role)
-                else:
-                    verdict = execute(*policy_arg, folder, lock, state, check, inspect, role, p.step_seconds,
-                                      jail=jail, extra_env=extra, candidate=commit, native=native)
+                verdict = execute(*policy_arg, folder, lock, state, check, inspect, role, p.step_seconds,
+                                  docker=p.docker_verifier, external=p.external is not None,
+                                  extra_env=extra, candidate=commit, native=native)
                 if inspect is not None:
                     _git(folder, clone, "worktree", "remove", "--force", inspect)
                 if verdict != "pass":
@@ -1135,16 +1157,13 @@ def run(repo: Path, run_dir: Path, policy: Policy, *, cancel_file: Path | None =
         ledger = supplied.resolve()
         if supplied.is_symlink() or any(ledger == root or ledger.is_relative_to(root) for root in (repo, folder)):
             raise ValueError("shared Hermes budget must be outside the repo and run directory")
-    runtimes = ()
-    if policy.isolation == "bwrap":
-        runtimes = isolation.mounts(policy.runtimes, (repo, folder, folder.parent, Path(__file__).resolve().parents[2]))
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = os.open(folder, os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
             return _run(repo, folder, policy, lock, str(Path(cancel_file).resolve()) if cancel_file else None,
-                        contract, runtimes)
+                        contract)
         except (BudgetExpired, CostStop, subprocess.SubprocessError) as exc:
             if not (folder / "state.json").exists():
                 raise
