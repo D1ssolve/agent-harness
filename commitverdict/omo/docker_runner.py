@@ -1,5 +1,7 @@
 """Opt-in Docker transport for a disposable session with a persistent workspace."""
 import argparse
+from dataclasses import dataclass
+import json
 import fcntl
 import os
 from pathlib import Path
@@ -57,7 +59,13 @@ def _command(argv, env, stage, *, timeout=10):
     return result.stdout.strip()
 
 
-def _attach(argv, env, timeout, *, cancelled=None):
+@dataclass(frozen=True)
+class ContainerResult:
+    exit_code: int
+    stdout: str
+
+
+def _attach(argv, env, timeout, *, cancelled=None, capture_exit=False):
     """Bound caller memory as well as time. Docker stderr never reaches a receipt."""
     deadline = time.monotonic() + timeout
     try:
@@ -86,10 +94,11 @@ def _attach(argv, env, timeout, *, cancelled=None):
             exit_code = child.wait(timeout=max(0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             raise RunnerError("docker_session_timeout") from None
-        if exit_code:
+        if exit_code and not capture_exit:
             raise RunnerError("docker_session_failed")
         try:
-            return output.decode("utf-8").strip()
+            decoded = output.decode("utf-8").strip()
+            return ContainerResult(exit_code, decoded) if capture_exit else decoded
         except UnicodeDecodeError:
             raise RunnerError("invalid_session_output") from None
     finally:
@@ -111,11 +120,17 @@ def _endpoint(binary, context, env):
     return url
 
 
-def _plan(root, image_id, argv, *, readonly_work=False):
+def _plan(root, image_id, argv, *, readonly_work=False, exec_tmpfs_mib=None):
     if not isinstance(image_id, str) or not IMAGE.fullmatch(image_id):
         raise RunnerError("immutable_image_id_required")
     if not argv or not all(isinstance(a, str) and a and "\x00" not in a for a in argv):
         raise RunnerError("invalid_runner_command")
+    tmpfs = "--tmpfs=/tmp:rw,nosuid,nodev,size=32m"
+    if exec_tmpfs_mib is not None:
+        if not readonly_work or type(exec_tmpfs_mib) is not int or not 64 <= exec_tmpfs_mib <= 768:
+            raise RunnerError("invalid_executable_tmpfs")
+        # Explicit operator opt-in for native compiler/test binaries. No executable host mount.
+        tmpfs = f"--tmpfs=/tmp:rw,exec,nosuid,nodev,size={exec_tmpfs_mib}m,mode=1777"
     mounts = ["--mount", _mount(root, "work", "/work", readonly=readonly_work)]
     if not readonly_work:
         mounts = ["--mount", _mount(root, "runtime", "/stage", readonly=True),
@@ -123,7 +138,8 @@ def _plan(root, image_id, argv, *, readonly_work=False):
     return [
         "create", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
         "--security-opt=no-new-privileges:true", "--pids-limit=80", "--memory=1536m", "--cpus=2",
-        "--user=1000:1000", "--tmpfs=/tmp:rw,nosuid,nodev,size=32m", "--workdir=/work",
+        "--user=1000:1000", tmpfs, "--workdir=/work",
+        *([] if exec_tmpfs_mib is None else ["--env", "GOCACHE=/tmp/go-build", "--env", "GOTMPDIR=/tmp"]),
         *mounts,
         "--entrypoint", argv[0], image_id, *argv[1:],
     ]
@@ -145,7 +161,23 @@ def check_available(context, image_id):
     if result != "linux " + image_id:
         raise RunnerError("docker_linux_image_required")
 
-def execute(root, *, context, image_id, argv, timeout=45, readonly_work=False, cancelled=None):
+def _confirmed_exit(client, identity, env, attached):
+    """An attach failure is not evidence that the guest command actually exited."""
+    raw = _command([*client, "container", "inspect", "--format", "{{json .State}}", identity],
+                   env, "docker_state")
+    try:
+        state = json.loads(raw)
+        code = state["ExitCode"]
+        if (state["Status"] != "exited" or state["Error"] or state["OOMKilled"] is not False
+                or type(code) is not int or not 0 <= code < 125 or code != attached.exit_code):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise RunnerError("docker_session_unconfirmed") from None
+    return attached
+
+
+def execute(root, *, context, image_id, argv, timeout=45, readonly_work=False, cancelled=None,
+            exec_tmpfs_mib=None, capture_result=False):
     """Run a trusted container command. Keep only the session's owned directories."""
     root = _directory(Path(root))
     info = root.stat()
@@ -153,7 +185,9 @@ def execute(root, *, context, image_id, argv, timeout=45, readonly_work=False, c
         raise RunnerError("private_session_root_required")
     if type(timeout) is not int or not 1 <= timeout <= 90:
         raise RunnerError("invalid_session_deadline")
-    command = _plan(root, image_id, argv, readonly_work=readonly_work)
+    if capture_result and not readonly_work:
+        raise RunnerError("invalid_verifier_result_mode")
+    command = _plan(root, image_id, argv, readonly_work=readonly_work, exec_tmpfs_mib=exec_tmpfs_mib)
     binary = shutil.which("docker")
     if not binary:
         raise RunnerError("docker_unavailable")
@@ -178,7 +212,10 @@ def execute(root, *, context, image_id, argv, timeout=45, readonly_work=False, c
             try:
                 if cancelled is not None and cancelled():
                     raise RunnerError("docker_session_cancelled")
-                output = _attach([*client, "start", "--attach", identity], env, timeout, cancelled=cancelled)
+                output = _attach([*client, "start", "--attach", identity], env, timeout, cancelled=cancelled,
+                                 **({"capture_exit": True} if capture_result else {}))
+                if capture_result:
+                    output = _confirmed_exit(client, identity, env, output)
             except BaseException:
                 try:
                     _command([*client, "rm", "--force", "--volumes", identity], env, "docker_cleanup")

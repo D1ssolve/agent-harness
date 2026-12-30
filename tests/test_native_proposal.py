@@ -455,7 +455,7 @@ class DockerProposalPipeline(PipelineFixture):
 
     def test_docker_gate_result_controls_acceptance(self):
         run = self.prepare()
-        def gate(root, *, context, image_id, argv, timeout, readonly_work, cancelled):
+        def gate(root, *, context, image_id, argv, timeout, readonly_work, cancelled, capture_result):
             self.assertEqual((context, image_id), (self.config["context"], self.config["image_id"]))
             self.assertEqual(argv[0], "/bin/sh")
             self.assertTrue(readonly_work)
@@ -463,9 +463,8 @@ class DockerProposalPipeline(PipelineFixture):
             self.assertEqual((root / "work" / "app.py").read_text(), "VALUE = 2\n")
             self.assertFalse((root / "work" / ".git").exists())
             self.assertEqual([p.name for p in root.iterdir()], ["work"])
-            if self.reject_gate:
-                raise loop.docker_runner.RunnerError("docker_session_failed")
-            return ""
+            self.assertTrue(capture_result)
+            return loop.docker_runner.ContainerResult(1 if self.reject_gate else 0, "")
         self.reject_gate = False
         with mock.patch.object(loop.docker_runner, "check_available"), \
                 mock.patch.object(loop.docker_runner, "execute", side_effect=gate) as execute:

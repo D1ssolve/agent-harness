@@ -24,7 +24,7 @@ Findings include possible misinterpretations of identity, concurrency, threshold
 | `reviewer` | A separate named command after the required checks. Give it a distinct name. |
 | `verification` | The v2 contract described below. |
 | `isolation` | `none` by default, `bwrap` on Linux or `docker` with a pinned verifier. See [CI](../integrations/ci.md). |
-| `runtimes`, `docker_verifier` | Mode-specific runtime mounts or Docker context and image ID. |
+| `runtimes`, `docker_verifier` | Mode-specific runtime mounts or Docker context, image ID, optional bounded executable tmpfs and named Go test evidence ([CI guide](../integrations/ci.md)). |
 | `step_seconds`, `total_seconds` | Positive deadlines. The total includes preparing and checking the candidate. |
 
 The external CLI supplies its own executor placeholder, repository and attempt limit. Keep `repo`, `routes`, `executor` and `max_attempts` out of this profile. [Registered jobs](../guides/jobs.md) provision them separately.

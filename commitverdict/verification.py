@@ -240,7 +240,7 @@ def status(raw):
         return raw
     if raw in ("no_result", "exit_3"):
         return "unknown"
-    if raw in ("exit_1", "docker_check_failed"):
+    if raw in ("exit_1", "docker_test_failed"):
         return "failed"
     return "error"
 

@@ -28,7 +28,7 @@ Commit / patch  ------>  [Admission + scope check]
 
 The [P&ID-inspired engineering flow](docs/architecture/PID.md) documents the interlocks and controlled feedback loop. External `verify` is one attempt; registered jobs may retry only within their policy, rerunning the checks on the new candidate.
 
-**1.1.0 release candidate** · Python 3.11+ · Git · Linux and macOS · [Evidence and previous verified snapshot](docs/project/PROGRESS.md)
+**1.1.1 release candidate (unpublished)** · Python 3.11+ · Git · Linux and macOS · [Evidence and previous verified snapshot](docs/project/PROGRESS.md)
 
 ## 60-second quickstart
 
@@ -50,20 +50,22 @@ From a trusted checkout, you can instead run `python3 -m commitverdict demo --su
 
 The visible test only checks eight items. The first candidate returns zero pages for one item. CommitVerdict records the rejected candidate and demonstrates the known fix under independent checks. The report shows the requested and accepted Git SHAs.
 
-## Engineering methods in 1.1.0
+## Engineering methods in 1.1.1
 
 | Method | What you actually get | Maturity |
 | --- | --- | --- |
-| P&ID and fail-closed v2 | Explicit stages, required gates, scoped diffs, audit bound to the candidate SHA | Core; previous snapshot passed CI, new candidate under validation |
+| P&ID and fail-closed v2 | Explicit stages, required gates, scoped diffs, audit bound to the candidate SHA | Core; merged 1.1.0 passed 40 CI checks; 1.1.1 adds named native Go evidence |
 | SDD and invariants | Structured criteria, rule-to-check mappings, risk admission and approvals | Core; Markdown line coverage and strict coverage option; review required |
 | Ontology / JSON-LD | A machine-readable graph of criteria, invariants and checks | Implemented export, not an inference engine |
 | Logical-fallacy challenges | Ambiguity prompts and counter-scenarios for identity, concurrency, thresholds and other keyword categories | Expanded bounded heuristic; flags sources, not a general fallacy detector |
 | Counterexample-guided synthesis (CEGIS) | A recursive, bounded staged search rechecks previous invariants; managed retries and reviewed registry drafts reuse examples | Tested on synthetic controls, not arbitrary program synthesis |
 | Mutation and calibration | Known-defect/reference controls; operator-supplied mutation gates; .NET report adapters | Calibration implemented; real FsCheck/Stryker.NET scoped pilot passed |
 | Z3 / Lean 4 | Optional solver/proof commands for the pagination formula | Real scoped Z3/Lean positive/negative calibration passed on 1.0.1; not general program proofs |
-| Agent integration | Codex, Claude Code, OpenCode and optional local routes; separate profiles and evidence | Adapters implemented, generic stale-SHA board test; live comparisons remain open |
+| Agent integration | Codex, Claude Code, OpenCode and optional local routes; separate profiles and evidence | Adapters implemented; generic stale-SHA board test; one scoped live Codex comparison, not a quality benchmark |
 
 Read the [method-to-evidence guide](docs/guides/engineering-methods.md) for definitions, implementation boundaries and reproducible examples.
+
+**Live evidence (1.1.0):** on a public wtui logging task, both runs produced the same correct patch; CommitVerdict recorded a verdict for its exact SHA. A separate known-bad control passed the visible check but was rejected by an independent invariant. The trial used Go/WASM, not native Go, and does not establish improved model quality. [Detailed evidence](docs/project/PROGRESS.md).
 
 ## Verify an existing PR or patch
 

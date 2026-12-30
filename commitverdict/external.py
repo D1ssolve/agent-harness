@@ -147,7 +147,9 @@ def calibrate(*, profile: Path, repo: Path, output: Path, base: str, bad: str, g
         return next((c["result"] for a in receipt["attempts"] for c in a["checks"]
                      if c["name"] == expect_failure), "not_run")
     # Only a specific assertion violation qualifies. A generic sandbox error is inconclusive.
-    passed = (negative["decision"] == "exhausted" and observed(negative) == "exit_1"
+    expected = ("docker_test_failed" if expect_failure in (configured.docker_verifier or {}).get("go_tests", {})
+                else "exit_1")
+    passed = (negative["decision"] == "exhausted" and observed(negative) == expected
               and reference["decision"] == "accepted" and observed(reference) == "pass"
               and all(any(r["check"] == expect_failure for r in attempt["invariants"])
                       for receipt in (negative, reference) for attempt in receipt["attempts"]))
