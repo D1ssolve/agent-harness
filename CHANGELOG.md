@@ -1,6 +1,15 @@
 # CommitVerdict releases
 
-## 1.0.1 · Public release candidate (not yet published)
+## 1.1.0 · Release candidate (not yet published)
+
+- Traceable Markdown specification drafts with source line coverage, explicit unmapped material, strict coverage mode and additional operator review prompts.
+- Draft reviewed regression rules from trusted negative external receipts; no automatic activation or disclosure of hidden test output.
+- Bounded recursive counterexample-guided search with shared budget and preservation of earlier invariants; reproducible synthetic CLI scenario.
+- Board-oriented pre/post revision guard and per-attempt observed/unknown usage with state-bound optional operator interventions.
+- Reproducible scoped Z3/Lean and FsCheck/Stryker.NET calibration, transparent engineering method map and evidence boundaries.
+- Advance the engine version so earlier approval digests and accepted receipts cannot be reused as current evidence.
+
+## 1.0.1 · Previous public release candidate (not published)
 
 - Rename the public package and CLI to CommitVerdict; operator environment variables use COMMITVERDICT_ and the engine version changes to invalidate old approval digests.
 - Improve first-run onboarding and add a compact, optional demo summary. JSON output remains the default.

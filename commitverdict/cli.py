@@ -37,6 +37,13 @@ def main(argv=None):
     modes.add_parser("evaluate", help="evaluation corpus and registered comparisons")
     spec = modes.add_parser("spec", help="inspect a JSON spec or draft one from Markdown")
     spec.add_argument("document", type=Path)
+    spec.add_argument("--strict-coverage", action="store_true", help="fail if Markdown contains unclassified material")
+    regression = modes.add_parser("regression-draft", help="draft a reusable rule from a trusted failed verification")
+    regression.add_argument("--profile", type=Path, required=True)
+    regression.add_argument("--receipt", type=Path, required=True)
+    regression.add_argument("--repo", type=Path, required=True)
+    regression.add_argument("--invariant", required=True)
+    regression.add_argument("--output", type=Path, required=True, help="new private registry file")
     run = modes.add_parser("run", help="run a registered isolated job")
     run.add_argument("job")
     run.add_argument("--control", type=Path, required=True)
@@ -75,7 +82,14 @@ def main(argv=None):
                 return 0 if ok else 1
         elif args.mode == "spec":
             result = external.import_spec(args.document)
-            ok = not any(x["category"] == "unresolved" for x in result["findings"])
+            ok = result["spec_valid"] and not any(x["category"] == "unresolved" for x in result["findings"])
+            if args.strict_coverage and result["coverage"] is not None:
+                ok = ok and result["coverage"]["complete"]
+        elif args.mode == "regression-draft":
+            from commitverdict.regressions import draft
+            result = draft(profile=args.profile, receipt=args.receipt, repo=args.repo,
+                           invariant=args.invariant, output=args.output)
+            ok = result["decision"] == "drafted"
         elif args.mode in ("preflight", "graph"):
             p = external.inspect_profile(args.profile)
             result = {**verification.admission(p), "approval_sha256": verification.approval(p)}

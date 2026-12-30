@@ -8,9 +8,11 @@ The operator defines what a candidate may change and which independent checks mu
 
 For pagination, “use complete groups of four” can drop a partial page. State the expected result for five items and the empty input before selecting a test. Check the [example](../../examples/verification/pages.py) against a known defect and a reference using [calibration](../guides/evaluation.md).
 
-`commitverdict spec DOCUMENT` accepts a JSON object with exactly `goal` and `criteria`, or drafts one from Markdown. It recognises a title, Requirement and Scenario headings, checkboxes and bold FR-number bullets. Review the original prose. A heading extractor cannot evaluate a complete OpenSpec or Spec Kit document.
+`commitverdict spec DOCUMENT` accepts a JSON object with exactly `goal` and `criteria`, or drafts one from a bounded Markdown subset. Besides a title, Requirement/Scenario headings and checkboxes it recognizes OpenSpec ADDED/MODIFIED sections, uppercase MUST/SHALL/SHOULD clauses, Given/When/Then scenario bodies, and Spec Kit FR/NFR/SC bullets with simple continuations. REMOVED/RENAMED sections, fenced or indented material, HTML comments and unrecognized material are explicitly uncovered rather than silently imported.
 
-Findings include possible misinterpretations of identity, concurrency, thresholds, authorisation, quantifiers and boundaries. Index `0` identifies the goal. Unresolved placeholders such as `TBD` block admission. A clean report cannot establish that the operator picked the right meaning.
+The draft includes the hash of the exact source bytes (`source_sha256`), the proposed `spec`, `spec_sha256`, and `coverage` (Markdown only): one-based source line classifications, per-criterion source lines, and uncovered intervals. `spec --strict-coverage DOCUMENT` stops with exit 1 on any uncovered material. A syntactically complete coverage report does not mean semantically complete requirements; read the original source. Empty or duplicate criteria yield an invalid draft, not success. The JSON input is a directly supplied draft, not a Markdown extraction.
+
+Findings include possible misinterpretations of identity, concurrency, thresholds, authorisation, quantifiers and boundaries. Index `0` identifies the goal. The separate draft-only review prompts cover exceptions, alternatives, recovery, vagueness and exact opposite MUST/SHALL polarity. They do not prove contradictions or alter admission. Unresolved placeholders such as `TBD` block admission. A clean report cannot establish that the operator picked the right meaning; review is still required.
 
 ## External profile
 
@@ -67,3 +69,33 @@ python3 -m commitverdict graph --profile examples/verification/pages.json
 ```
 
 These commands do not execute the gates or test whether their binaries exist. The [Git walkthrough](../project/VERIFICATION.md) sets runnable paths. Keep the graph private if it exposes internal requirements.
+
+## Reuse a reviewed regression across tasks
+
+Given a trusted, rejected current-engine external v2 receipt, the original
+operator profile, and an invariant ID with an operator-authored synthetic
+example, draft one portable rule:
+
+```sh
+commitverdict regression-draft --repo REPO --profile ORIGINAL_PROFILE \
+  --receipt FAILED_RECEIPT --invariant INV-ID --output NEW_PRIVATE_REGISTRY.json
+```
+
+The command requires exact source-profile fingerprints and the explicit
+`exit_1` outcome from the expected applicable gate in the single rejected
+attempt; skipped, cancelled, infrastructure and inconclusive results do not
+qualify. A failed gate alone cannot prove the specific profile example was executed or was the case that failed. The operator reviews that link before any reuse. It copies the example's input and expected value from the **trusted
+profile**, never from arbitrary receipt counterexamples, hidden test output,
+review messages or command logs. The new rule retains source paths and risk,
+removes task-specific criterion numbering, and writes a new private registry.
+The receipt must come from a trusted artifact channel: the command checks
+structural consistency, not producer authenticity.
+
+Review the resulting file, the returned hash of the source gate arguments and
+the trusted test suite. In a different task, explicitly pin the registry's
+exact SHA-256 via `verification.registry` and supply the same independently
+controlled behavioral gate under its named check. Keep that gate and the test
+suite version pinned independently; a matching command name alone does not
+establish semantics. Calibrate with a known defect and reference when needed.
+This is an operator-reviewed carry-forward of a regression rule, not automatic
+activation, automated test invention or disclosure of a hidden case.

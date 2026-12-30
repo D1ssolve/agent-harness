@@ -5,7 +5,6 @@ from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
-import re
 import sys
 
 from commitverdict import verification
@@ -21,31 +20,24 @@ def read_json(path, limit=1024 * 1024):
 
 
 def import_spec(path):
-    """Draft only. Never interpret text from the checkout as an operator command."""
+    """Traceable draft only; never execute or resolve requirements automatically."""
+    from commitverdict import spec_import
+
+    raw = loop._read_bounded(path, 1024 * 1024)
+    if not raw:
+        raise ValueError("invalid_input_file")
     if path.suffix.lower() == ".json":
-        spec = read_json(path)
+        spec = json.loads(raw, object_pairs_hook=loop._unique_keys)
+        findings = verification.assess(spec)
+        result = spec_import.draft_json(raw, spec)
     else:
-        raw = loop._read_bounded(path, 1024 * 1024)
-        if not raw:
-            raise ValueError("invalid_input_file")
-        lines = raw.decode("utf-8").splitlines()
-        criteria = []
-        title = None
-        fence = None
-        for line in lines:
-            line = line.strip()
-            if line.startswith(("```", "~~~")):
-                fence = None if fence == line[:3] else line[:3]
-                continue
-            if fence:
-                continue
-            if not title and line.startswith("# "):
-                title = line[2:].strip()
-            match = re.match(r"^(?:#{2,6}\s+(?:Requirement|Scenario):\s*|[-*]\s+\[[ xX]\]\s+|[-*]\s+\*\*FR-\d+\*\*:\s*)(.+)", line)
-            if match:
-                criteria.append(match.group(1).strip())
-        spec = {"goal": title or path.stem, "criteria": criteria}
-    return {"spec": spec, **verification.assess(spec)}
+        result = spec_import.draft_markdown(raw, fallback_goal=path.stem)
+        spec = result["spec"]
+        if not verification._strings([spec["goal"]]) or not verification._strings(spec["criteria"]):
+            return {**result, "spec_valid": False, "findings": [],
+                    "spec_sha256": verification.digest(spec), "issues": ["invalid_drafted_specification"]}
+        findings = verification.assess(spec)
+    return {**result, **findings, "spec_valid": True, "issues": []}
 
 
 @dataclass(frozen=True, kw_only=True)

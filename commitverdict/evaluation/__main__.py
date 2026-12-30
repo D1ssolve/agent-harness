@@ -49,10 +49,17 @@ def main(argv: list[str] | None = None) -> int:
     usage = modes.add_parser("usage-report", help="show controller and Hermes usage side by side (read-only)")
     usage.add_argument("--receipt", type=Path, help="version 1 or 2 verification receipt or controller state JSON")
     usage.add_argument("--hermes-ledger", type=Path, help="optional local Hermes usage.sqlite3 path")
+    usage.add_argument("--operator-observations", type=Path, help="optional intervention counts bound to controller state")
     usage.add_argument("--run-id", help="optional run UUID for unshared Hermes launch requests")
     modes.add_parser("rehearse-go-hybrid", help="verify Go cloud/hybrid evidence with offline fixtures")
     modes.add_parser("interlocks", help="run five offline v2 semantic mutation controls")
+    modes.add_parser("recursive-cegis", help="show bounded recursive search preserving previous invariants offline")
     args = parser.parse_args(argv)
+    if args.action == "recursive-cegis":
+        from .recursive_cegis import run as run_recursive
+        result = run_recursive()
+        print(json.dumps(result, indent=2))
+        return 0 if result["passed"] else 1
     if args.action == "interlocks":
         from .interlocks import run as run_interlocks
         result = run_interlocks()
@@ -69,6 +76,8 @@ def main(argv: list[str] | None = None) -> int:
         from .usage_report import build_report
         if args.receipt is None and args.hermes_ledger is None:
             parser.error("provide --receipt, --hermes-ledger, or both")
+        if args.operator_observations is not None and args.receipt is None:
+            parser.error("--operator-observations requires --receipt with controller state")
         if args.run_id is not None:
             from uuid import UUID
             try:
@@ -76,9 +85,13 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError
             except ValueError:
                 parser.error("--run-id must be a canonical run UUID")
-        result = build_report(receipt=args.receipt, hermes_ledger=args.hermes_ledger, run_id=args.run_id)
+        result = build_report(receipt=args.receipt, hermes_ledger=args.hermes_ledger, run_id=args.run_id,
+                              operator_observations=args.operator_observations)
         print(json.dumps(result, indent=2, sort_keys=True))
-        return int(any(result[s]["status"] == "unavailable" for s in ("controller", "hermes")))
+        observations_valid = (args.operator_observations is None or
+            result["controller"].get("attempt_metering", {}).get("operator_interventions", {}).get("status")
+            in ("complete", "partial", "unknown", "not_observed"))
+        return int(not observations_valid or any(result[s]["status"] == "unavailable" for s in ("controller", "hermes")))
     if args.action == "skill-suggest":
         from ..skill_versions import StoreError
         from .failure_trends import TrendError

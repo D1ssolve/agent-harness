@@ -2,11 +2,33 @@
 
 [Русский](README.ru.md) · [Documentation](docs/README.md) · [Architecture](ARCHITECTURE.md) · [Changes](CHANGELOG.md) · [MIT](LICENSE)
 
-**Your coding agent says it is done. Verify the exact Git change before you merge.**
+**The coding agent says “done.” CommitVerdict asks for evidence.**
 
-A green test report can miss a bug or a weakened acceptance check. CommitVerdict runs the operator's required checks and independent review against a commit or patch, then records which exact candidate passed or why verification stopped. It works without a model, with gates you control.
+An independent acceptance gate for Git commits and patches from any author or coding agent. Define the rules once, check the actual candidate, and keep a receipt for the exact accepted SHA. No LLM account is required to verify an existing change.
 
-[CI](.github/workflows/ci.yml) · **1.0.1** · Python 3.11+ · Git · Linux and macOS
+- **Protect acceptance criteria:** connect requirements to independent checks and a separate review, rather than accepting a green test report or an agent's assertion alone.
+- **Fail closed:** an out-of-scope diff, failed required check, missing evidence or inconsistent receipt blocks acceptance.
+- **Make the decision reproducible:** keep checks and approvals under operator control; audit the result against the expected input and policy.
+
+```text
+Operator: requirements + invariants + test policy + limits
+                         |
+Commit / patch  ------>  [Admission + scope check]
+                         |
+                         v
+                  [Independent checks]
+                         |
+                  [Separate review]
+                         |
+                  [Evidence interlock] ---- reject ---> No accepted SHA
+                         |
+                         v
+                  Accepted SHA + receipt ---> Audit ---> Your merge decision
+```
+
+The [P&ID-inspired engineering flow](docs/architecture/PID.md) documents the interlocks and controlled feedback loop. External `verify` is one attempt; registered jobs may retry only within their policy, rerunning the checks on the new candidate.
+
+**1.1.0 release candidate** · Python 3.11+ · Git · Linux and macOS · [Evidence and previous verified snapshot](docs/project/PROGRESS.md)
 
 ## 60-second quickstart
 
@@ -27,6 +49,21 @@ From a trusted checkout, you can instead run `python3 -m commitverdict demo --su
 | Fix: offset 3 | pass | pass | accepted, receipt audit consistent |
 
 The visible test only checks eight items. The first candidate returns zero pages for one item. CommitVerdict records the rejected candidate and demonstrates the known fix under independent checks. The report shows the requested and accepted Git SHAs.
+
+## Engineering methods in 1.1.0
+
+| Method | What you actually get | Maturity |
+| --- | --- | --- |
+| P&ID and fail-closed v2 | Explicit stages, required gates, scoped diffs, audit bound to the candidate SHA | Core; previous snapshot passed CI, new candidate under validation |
+| SDD and invariants | Structured criteria, rule-to-check mappings, risk admission and approvals | Core; Markdown line coverage and strict coverage option; review required |
+| Ontology / JSON-LD | A machine-readable graph of criteria, invariants and checks | Implemented export, not an inference engine |
+| Logical-fallacy challenges | Ambiguity prompts and counter-scenarios for identity, concurrency, thresholds and other keyword categories | Expanded bounded heuristic; flags sources, not a general fallacy detector |
+| Counterexample-guided synthesis (CEGIS) | A recursive, bounded staged search rechecks previous invariants; managed retries and reviewed registry drafts reuse examples | Tested on synthetic controls, not arbitrary program synthesis |
+| Mutation and calibration | Known-defect/reference controls; operator-supplied mutation gates; .NET report adapters | Calibration implemented; real FsCheck/Stryker.NET scoped pilot passed |
+| Z3 / Lean 4 | Optional solver/proof commands for the pagination formula | Real scoped Z3/Lean positive/negative calibration passed on 1.0.1; not general program proofs |
+| Agent integration | Codex, Claude Code, OpenCode and optional local routes; separate profiles and evidence | Adapters implemented, generic stale-SHA board test; live comparisons remain open |
+
+Read the [method-to-evidence guide](docs/guides/engineering-methods.md) for definitions, implementation boundaries and reproducible examples.
 
 ## Verify an existing PR or patch
 

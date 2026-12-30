@@ -1,0 +1,6 @@
+namespace CommitVerdict.Pilot;
+
+public static class Pagination
+{
+    public static int Count(int items) => (int)(((long)items + 3) / 4);
+}
