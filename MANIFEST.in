@@ -2,6 +2,9 @@ include README.md README.ru.md ARCHITECTURE.md CHANGELOG.md CONTRIBUTING.md SECU
 include hermes commitverdict-hermes.zsh .gitleaks.toml .pre-commit-config.yaml
 recursive-include docs *.md
 recursive-include examples *.json *.py
+include examples/verification/dotnet/README.md
+include examples/verification/dotnet/Checks/Checks.csproj examples/verification/dotnet/Checks/PagesProperties.cs
+include examples/verification/dotnet/Subject/Subject.csproj examples/verification/dotnet/Subject/Pagination.cs.fixture
 recursive-include integrations *.py *.yaml *.md *.sh
 recursive-include .github/workflows *.yml
 global-exclude __pycache__ *.py[cod] .DS_Store

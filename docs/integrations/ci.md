@@ -35,6 +35,18 @@ Do not expose deployment credentials to the checkout or checks. A missing sandbo
 
 ## Boards and external runners
 
-A task board such as Multica can invoke a trusted CI job and record the expected SHA, decision and a private reference to the receipt. It does not need to send credentials or task history to CommitVerdict. The CLI and shell wrapper are available in 1.0.1. A live Multica deployment has not been validated.
+A task board such as Multica can invoke a trusted CI job and record the expected SHA, decision and a private reference to the receipt. It does not need to send credentials or task history to CommitVerdict.
+
+For a board that can read the current revision pair, use the optional [current-revision wrapper](../../integrations/ci/verify-current.sh) in addition to the environment above. Set `CURRENT_REVISIONS_BIN` to an absolute, operator-owned executable. It must take no arguments and print the authoritative current base and head as one line, two full lowercase Git commit hashes separated by one space. It must return nonzero when either revision cannot be read. Resolve the actual board/PR references, not just a detached CI checkout or a cached event. The resolver is external trusted code, never candidate-controlled. Keep any necessary read credentials outside the candidate and use the least access required.
+
+```sh
+sh integrations/ci/verify-current.sh
+```
+
+The wrapper checks both revisions immediately before verification, then repeats the observation after the exact-SHA verification and receipt audit. A stale pair or unreadable resolver produces exit 3 and no success JSON. The private original receipt may still be accepted for its original SHA, but **does not authorize the changed pair**. Rerun verification on the new pair; do not rewrite the old receipt to match it.
+
+A successful output is evidence for the observed pair, not a lock on the external board: the references can change again. The caller must bind the result to that pair and have its promotion system compare the current expected revision(s) atomically at the actual promotion. Reverify a newly created merge SHA where applicable. Never turn this script into an unconditional merge button.
+
+The accompanying generic board fixture exercises this boundary using real local Git commits and the actual verifier/auditor, with a controlled branch update during a check. It does not call Multica or prove compatibility with a live Multica deployment.
 
 [.NET report adapter](../../integrations/dotnet/README.md) · [Failure diagnosis](../reference/receipts.md)

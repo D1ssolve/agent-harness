@@ -26,13 +26,13 @@ python3 -m venv "$smoke/venv"
 (cd "$smoke" && "$smoke/venv/bin/commitverdict" --version && "$smoke/venv/bin/commitverdict" demo --summary)
 ```
 
-`realpath` is available on supported Linux and modern macOS. Build from a clean checkout, without private files or stale artifacts. The [Package preview workflow](../../.github/workflows/package.yml) builds the wheel and sdist, checks their metadata, hashes them, installs the produced wheel outside the source tree, and runs the offline demo on Linux and macOS. It does not hold publishing credentials or upload a release to PyPI.
+`realpath` is available on supported Linux and modern macOS. Build from a clean checkout, without private files or stale artifacts. The [Package preview workflow](../../.github/workflows/package.yml) builds the wheel and sdist, checks their metadata, hashes them, installs the produced wheel outside the source tree, and runs the offline demo on Linux and macOS. It does not hold publishing credentials or upload a release to PyPI. The verified main snapshot and exact successful workflow runs are recorded in [release validation](PROGRESS.md).
 
 ## Migration from the unpublished Axios 1.0.0 preview
 
-The command, import namespace and package name are now `commitverdict`. The operator environment prefix is `COMMITVERDICT_` (including CI and Hermes), and the optional shell loader is `commitverdict-hermes.zsh`. The planned canonical repository URL is `https://github.com/D1ssolve/commitverdict`; it requires a separate authorized repository rename.
+The command, import namespace and package name are now `commitverdict`. The operator environment prefix is `COMMITVERDICT_` (including CI and Hermes), and the optional shell loader is `commitverdict-hermes.zsh`. The canonical repository is now [D1ssolve/commitverdict](https://github.com/D1ssolve/commitverdict). Repository renaming and package publication are separate operations.
 
-Do not run an in-place migration of existing profiles or approvals. Review old command paths and environment values; keep private control state intact. Reconfigure installations from the new trusted checkout, re-run preflight, re-review any approvals, and generate new receipts. The engine version is now 1.0.1 so a 1.0.0 receipt is not accepted by the new audit. Do not copy old approval digests or substitute a changed engine version in old evidence.
+Do not run an in-place migration of existing profiles or approvals. Review old command paths and environment values; keep private control state intact. Reconfigure installations from the new trusted checkout, re-run preflight, re-review any approvals, and generate new receipts. The 1.1.0 candidate changes the engine version again: neither a 1.0.0 nor a 1.0.1 receipt satisfies its audit. Do not copy old approval digests or substitute a changed engine version in old evidence.
 
 ## Before publication
 

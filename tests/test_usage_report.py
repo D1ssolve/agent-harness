@@ -1,4 +1,5 @@
 import importlib.util
+from hashlib import sha256
 import json
 import subprocess
 import sys
@@ -101,6 +102,128 @@ class UsageReportTests(unittest.TestCase):
         self.assertIsNone(item["reported_cost_usd"]["total"])
         self.assertIsNone(report["controller"]["roles"]["review"]["next_dispatch_token_limit"])
         self.assertEqual(report["hermes"]["status"], "not_provided")
+
+    def test_attempt_events_and_explicit_operator_observations_at_cli(self):
+        repo = self.root / "source"
+        repo.mkdir()
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "-c", "core.hooksPath=/dev/null", *args], cwd=repo, check=True, capture_output=True)
+        git("init", "-q")
+        (repo / "value").write_text("0")
+        git("add", "value")
+        git("commit", "-qm", "fixture")
+        def step(code):
+            return (sys.executable, "-I", "-c", code)
+        first = Route("fixture_private_route", step("import os;from pathlib import Path;"
+            "Path('value').write_text('1');"
+            """Path(os.environ['COMMITVERDICT_METRICS_FILE']).write_text('{"tokens":{"input":7,"total":7},"cost":0.25}')"""))
+        second = Route("second_private_route", step("from pathlib import Path; Path('value').write_text('2')"))
+        gate = Gate("check", step("from pathlib import Path; assert Path('value').read_text()=='2'"))
+        reviewer = Gate("review", step("import os;from pathlib import Path;"
+            """Path(os.environ['COMMITVERDICT_METRICS_FILE']).write_text('{"tokens":{"total":0},"cost":0}')"""))
+        folder = self.root / "run"
+        run(repo, folder, Policy((first, second), (gate,), reviewer, ("value",), max_attempts=2))
+        state = folder / "state.json"
+        source = state.read_bytes()
+        state_value = json.loads(source)
+        self.assertEqual(state_value["status"], "accepted")
+        def invoke(filename, *args):
+            return subprocess.run([sys.executable, "-m", "commitverdict", "evaluate", "usage-report", "--receipt",
+                                   str(filename), *map(str, args)], cwd=ROOT, capture_output=True, text=True, timeout=15)
+        def observed(proc):
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn("private_route", proc.stdout)
+            return json.loads(proc.stdout)["controller"]["attempt_metering"]
+        result = observed(invoke(state))
+        self.assertEqual(result["status"], "available")
+        self.assertEqual(result["operator_interventions"], {"status": "not_recorded", "total": None})
+        bad, good = result["attempts"]
+        self.assertEqual(bad["roles"]["executor"]["reported_cost_usd"], dict(status="complete", measured=1, total=.25))
+        self.assertEqual(bad["roles"]["executor"]["tokens"]["total_tokens"]["total"], 7)
+        self.assertEqual(bad["roles"]["review"]["reported_cost_usd"]["status"], "not_observed")
+        self.assertEqual(good["roles"]["executor"]["tokens"]["total_tokens"], dict(status="unknown", measured=0, total=None))
+        self.assertEqual(good["roles"]["review"]["reported_cost_usd"], dict(status="complete", measured=1, total=0))
+        self.assertEqual(good["roles"]["review"]["tokens"]["total_tokens"]["total"], 0)
+        receipt = self.root / "receipt.json"
+        receipt.write_text(json.dumps(state_value["verification_receipt"]))
+        self.assertEqual(observed(invoke(receipt))["status"], "receipt_only_need_controller_state")
+        operator = self.root / "operator.json"
+        observations = {"version": 1, "state_sha256": sha256(source).hexdigest(),
+                        "attempts": [{"attempt": 1, "count": 0}]}
+        operator.write_text(json.dumps(observations))
+        before = operator.read_bytes()
+        result = observed(invoke(state, "--operator-observations", operator))
+        self.assertEqual(result["operator_interventions"],
+                         dict(status="partial", measured=1, total=None, known_subtotal=0, source="operator_observations"))
+        self.assertEqual([r["operator_interventions"] for r in result["attempts"]],
+                         [{"status": "reported", "total": 0}, {"status": "unknown", "total": None}])
+        self.assertEqual(before, operator.read_bytes())
+        observations["attempts"].append({"attempt": 2, "count": 1})
+        operator.write_text(json.dumps(observations))
+        self.assertEqual(observed(invoke(state, "--operator-observations", operator))["operator_interventions"],
+                         dict(status="complete", measured=2, total=1, source="operator_observations"))
+        for changed in ({**observations, "state_sha256": "0" * 64},
+                        {**observations, "attempts": [{"attempt": 1, "count": 0}] * 2},
+                        {**observations, "attempts": [{"attempt": 3, "count": 1}]},
+                        {**observations, "attempts": [{"attempt": 1, "count": True}]},
+                        {**observations, "attempts": [{"attempt": 1, "count": 1, "note": "SENSITIVE"}]},
+                        {**observations, "metadata": "SENSITIVE"}):
+            operator.write_text(json.dumps(changed))
+            proc = invoke(state, "--operator-observations", operator)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertNotIn("SENSITIVE", proc.stdout + proc.stderr)
+            self.assertEqual(json.loads(proc.stdout)["controller"]["attempt_metering"]["operator_interventions"],
+                             {"status": "unavailable", "total": None})
+        operator.write_text(json.dumps(observations).replace('"version": 1', '"version": 1, "version": 1'))
+        self.assertEqual(invoke(state, "--operator-observations", operator).returncode, 1)
+        operator.write_text(json.dumps(observations))
+        self.assertEqual(invoke(receipt, "--operator-observations", operator).returncode, 1)
+        symlink = self.root / "operator-link.json"
+        symlink.symlink_to(operator)
+        self.assertEqual(invoke(state, "--operator-observations", symlink).returncode, 1)
+        self.assertEqual(state.read_bytes(), source)
+        # Unpaired/duplicated result events must not invent attribution.
+        corrupt = self.root / "corrupt-state.json"
+        duplicate = next(e for e in state_value["events"] if e["stage"] == "executor_result")
+        state_value["events"].append(duplicate)
+        corrupt.write_text(json.dumps(state_value))
+        invalid = build_report(receipt=corrupt)["controller"]["attempt_metering"]
+        self.assertEqual((invalid["status"], invalid["attempts"]), ("unavailable", None))
+
+    def test_incomplete_dispatch_is_unknown_not_zero(self):
+        path = self.root / "state.json"
+        zero = {"dispatches": 0, "cost_reports": 0, "token_reports": dict(input=0, output=0, total=0),
+                "usage": None, "cost": None}
+        receipt = {"version": 2, "decision": "exhausted", "attempts": [{"attempt": 1}],
+                   "metering_by_role": {"executor": {**zero, "dispatches": 1}, "review": zero}}
+        path.write_text(json.dumps({"verification_receipt": receipt,
+                                   "events": [{"attempt": 1, "stage": "executor", "name": "execution"}]}))
+        result = build_report(receipt=path)["controller"]["attempt_metering"]
+        self.assertEqual(result["status"], "available")
+        executor = result["attempts"][0]["roles"]["executor"]
+        self.assertEqual((executor["observed_dispatches"], executor["results_seen"]), (1, 0))
+        self.assertEqual(executor["reported_cost_usd"], dict(status="unknown", measured=0, total=None))
+        self.assertEqual(executor["tokens"]["total_tokens"], dict(status="unknown", measured=0, total=None))
+
+    def test_attempt_costs_keep_controller_addition_order(self):
+        costs = [.1, .2, .3]
+        aggregate = 0
+        events = []
+        for n, cost in enumerate(costs, 1):
+            aggregate += cost
+            events.extend([{"attempt": n, "stage": "executor", "name": "execution"},
+                           {"attempt": n, "stage": "executor_result", "name": "execution", "metrics": {"cost": cost}}])
+        zero = {"dispatches": 0, "cost_reports": 0, "token_reports": dict(input=0, output=0, total=0),
+                "usage": None, "cost": None}
+        path = self.root / "state.json"
+        receipt = {"version": 2, "attempts": [{"attempt": n} for n in range(1, 4)],
+                   "metering_by_role": {"executor": {**zero, "dispatches": 3, "cost_reports": 3, "cost": aggregate},
+                                        "review": zero}}
+        path.write_text(json.dumps({"verification_receipt": receipt, "events": events}))
+        result = build_report(receipt=path)["controller"]["attempt_metering"]
+        self.assertEqual(result["status"], "available")
+        self.assertEqual([r["roles"]["executor"]["reported_cost_usd"]["total"] for r in result["attempts"]], costs)
 
     def test_legacy_unavailable_and_bad_ledger(self):
         receipt = self.root / "receipt"
