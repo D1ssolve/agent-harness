@@ -1,27 +1,28 @@
-# Axios CLI
+# CommitVerdict CLI
 
 [Documentation](../README.md) · [Working Git example](../project/VERIFICATION.md)
 
-Use `axios` after installation or `python3 -m axios` from a trusted checkout. Run `axios COMMAND --help` to inspect the parser. Values in uppercase below stand for your own inputs.
+Use `commitverdict` after installation or `python3 -m commitverdict` from a trusted checkout. Run `commitverdict COMMAND --help` to inspect the parser. Values in uppercase below stand for your own inputs.
 
 ## Commands
 
 | Invocation | Result |
 | --- | --- |
-| `axios --version` | Installed engine version |
-| `axios demo` | Offline search with a rejected candidate, a counterexample and a verified fix |
-| `axios spec DOCUMENT` | Draft requirements, findings and `spec_sha256` |
-| `axios preflight --profile FILE` | Admission issues, effective risk and `approval_sha256` |
-| `axios graph --profile FILE` | JSON-LD links from criteria to invariants and checks |
-| `axios verify --profile FILE --repo REPO --base BASE --candidate HEAD --output NEW` | One independent decision and a private receipt |
-| `axios audit --profile FILE --base BASE --candidate HEAD --receipt FILE` | Offline comparison with trusted evidence |
-| `axios calibrate --profile FILE --repo REPO --base BASE --bad BAD --good GOOD --expect-failure CHECK --output NEW` | Negative and positive controls for a named invariant check |
-| `axios run JOB --control DIR --request-id KEY` | Wait for a registered job and print its summary and `run_id` |
-| `axios evaluate --help` | List [evaluation tools](../guides/evaluation.md) |
+| `commitverdict --version` | Installed engine version |
+| `commitverdict demo` | Offline search with a rejected candidate, a counterexample and a verified fix (JSON) |
+| `commitverdict demo --summary` | Compact report of actual synthetic demo observations and candidate SHAs |
+| `commitverdict spec DOCUMENT` | Draft requirements, findings and `spec_sha256` |
+| `commitverdict preflight --profile FILE` | Admission issues, effective risk and `approval_sha256` |
+| `commitverdict graph --profile FILE` | JSON-LD links from criteria to invariants and checks |
+| `commitverdict verify --profile FILE --repo REPO --base BASE --candidate HEAD --output NEW` | One independent decision and a private receipt |
+| `commitverdict audit --profile FILE --base BASE --candidate HEAD --receipt FILE` | Offline comparison with trusted evidence |
+| `commitverdict calibrate --profile FILE --repo REPO --base BASE --bad BAD --good GOOD --expect-failure CHECK --output NEW` | Negative and positive controls for a named invariant check |
+| `commitverdict run JOB --control DIR --request-id KEY` | Wait for a registered job and print its summary and `run_id` |
+| `commitverdict evaluate --help` | List [evaluation tools](../guides/evaluation.md) |
 
 Use exactly one of `--candidate HEAD` and `--patch FILE` for `verify` and `audit`. Only `verify` and `calibrate` take `--trust-host`. This flag is required for an unconfined profile. It grants host execution and cannot satisfy Critical isolation.
 
-`run` accepts an optional request ID. Reuse it for a retransmission of the same job. Choose a fresh key for a new task. Axios reads `DIR/jobs/JOB.json`. [Managed jobs](../guides/jobs.md) have a different schema from external profiles.
+`run` accepts an optional request ID. Reuse it for a retransmission of the same job. Choose a fresh key for a new task. CommitVerdict reads `DIR/jobs/JOB.json`. [Managed jobs](../guides/jobs.md) have a different schema from external profiles.
 
 ## Exit codes
 

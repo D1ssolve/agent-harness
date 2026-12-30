@@ -1,0 +1,8 @@
+include README.md README.ru.md ARCHITECTURE.md CHANGELOG.md CONTRIBUTING.md SECURITY.md AGENTS.md LICENSE NOTICE
+include hermes commitverdict-hermes.zsh .gitleaks.toml .pre-commit-config.yaml
+recursive-include docs *.md
+recursive-include examples *.json *.py
+recursive-include integrations *.py *.yaml *.md *.sh
+recursive-include .github/workflows *.yml
+global-exclude __pycache__ *.py[cod] .DS_Store
+prune .runtime

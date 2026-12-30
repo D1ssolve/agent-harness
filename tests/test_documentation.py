@@ -1,4 +1,4 @@
-"""Keep the published Axios entry points and offline walkthrough reproducible."""
+"""Keep the published CommitVerdict entry points and offline walkthrough reproducible."""
 import json
 import os
 from pathlib import Path
@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from axios import __version__
+from commitverdict import __version__
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +33,7 @@ class DocumentationTests(unittest.TestCase):
                     self.assertTrue(path.is_relative_to(ROOT) and path.exists(), link)
                     if path in pages:
                         navigation[page].add(path)
-                self.assertNotRegex(prose, r"\bpython3? -m axios\.cli\b")
+                self.assertNotRegex(prose, r"\bpython3? -m commitverdict\.cli\b")
         seen = set()
         queue = [ROOT / "docs/README.md"]
         while queue:
@@ -45,7 +45,7 @@ class DocumentationTests(unittest.TestCase):
         for name in ("README.md", "README.ru.md"):
             body = (ROOT / name).read_text(encoding="utf-8")
             self.assertIn(__version__, body)
-            self.assertIn("python3 -m axios demo", body)
+            self.assertIn("python3 -m commitverdict demo", body)
             self.assertIn("(docs/README.md)", body)
 
     def test_external_walkthrough(self):
@@ -79,5 +79,16 @@ class DocumentationTests(unittest.TestCase):
                 self.assertEqual(audit["decision"], "consistent")
                 self.assertEqual(audit["accepted_sha"], result["accepted_sha"])
                 self.assertEqual(json.loads((work / folder / "receipt.json").read_text()), result)
+            # Old preview receipts may be genuine but must not authorize the new engine.
+            # Model the old version field on otherwise-valid evidence to isolate this guard.
+            stale = work / "old-version.json"
+            stale.write_text(json.dumps({**commit, "engine_version": "1.0.0"}))
+            refused = subprocess.run(
+                [sys.executable, "-m", "commitverdict", "audit", "--profile", str(work / "profile.json"),
+                 "--base", commit["base_sha"], "--candidate", commit["requested_candidate"],
+                 "--receipt", str(stale)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(refused.returncode, 1, refused.stderr)
+            self.assertEqual(json.loads(refused.stdout), {"decision": "inconsistent",
+                                                         "reason": "unsupported_receipt"})
             self.assertTrue(controls["passed"])
             self.assertEqual((controls["negative"], controls["positive"]), ("exit_1", "pass"))

@@ -2,7 +2,7 @@
 
 [Documentation](../README.md) · [External verification](../project/VERIFICATION.md) · [Receipt fields](receipts.md)
 
-Install the `axios-engineering` distribution from a trusted checkout. The `axios.external` module accepts a frozen `Change` descriptor and local paths. It runs without a model, agent configuration or MCP service. The commands in your profile still determine what gets executed.
+Install the `commitverdict` distribution from a trusted checkout. The `commitverdict.external` module accepts a frozen `Change` descriptor and local paths. It runs without a model, agent configuration or MCP service. The commands in your profile still determine what gets executed.
 
 ## Verify and audit a commit
 
@@ -12,7 +12,7 @@ The following example uses the [CI runner environment](../integrations/ci.md) an
 import os
 from pathlib import Path
 from tempfile import mkdtemp
-from axios.external import Change, audit, verify
+from commitverdict.external import Change, audit, verify
 
 profile = Path(os.environ["OPERATOR_PROFILE"])
 change = Change(base=os.environ["BASE_SHA"], candidate=os.environ["HEAD_SHA"])

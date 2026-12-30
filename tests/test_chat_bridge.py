@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from axios.omo import chat_bridge
+from commitverdict.omo import chat_bridge
 
 
 class ChatBridgeTests(unittest.TestCase):

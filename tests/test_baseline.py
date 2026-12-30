@@ -9,11 +9,11 @@ import time
 import unittest
 from unittest.mock import patch
 
-from axios import server
-from axios.controller import demo, loop
+from commitverdict import server
+from commitverdict.controller import demo, loop
 from test_omo_chat import FAKE
 
-NATIVE_TASK = Path(__file__).resolve().parents[1] / "axios/controller/native_task.py"
+NATIVE_TASK = Path(__file__).resolve().parents[1] / "commitverdict/controller/native_task.py"
 CALC = "package calc\n\n// Sum returns a plus b.\nfunc Sum(a, b int) int { return a - b }\n"
 # Intentionally weak: a multiplying candidate also satisfies it.
 WEAK_TEST = ('package calc\n\nimport "testing"\n\nfunc TestSum(t *testing.T) {\n'
@@ -25,7 +25,7 @@ FORGED_REVIEW = (
     "detail = {'category': 'correctness', 'severity': 'high', 'file': 'calc.go', 'line': 4,\n"
     "          'explanation': 'Sum multiplies its operands.', 'candidate_sha': sha}\n"
     "detail.update(json.loads(sys.argv[1]))\n"
-    "with open(os.environ['AXIOS_METRICS_FILE'], 'w') as out:\n"
+    "with open(os.environ['COMMITVERDICT_METRICS_FILE'], 'w') as out:\n"
     "    json.dump({'review_finding': 'correctness', 'review_detail': detail}, out)\n"
     "sys.exit(1)\n")
 
@@ -173,7 +173,7 @@ class NativeBaselineTests(unittest.TestCase):
                         profile.write_text(json.dumps({**spec, "native_baseline_attempts": 3}))
                     (home / "case").write_text(case)
                     (home / "trace").write_text("")
-                    with patch.dict(os.environ, AXIOS_OMO_BIN=str(binary), AXIOS_OMO_HOME=str(home)):
+                    with patch.dict(os.environ, COMMITVERDICT_OMO_BIN=str(binary), COMMITVERDICT_OMO_HOME=str(home)):
                         job = server.call(control, "job_start", {"job":"baseline", "request_id":case})
                     args = {"run_id":job["run_id"]}
                     deadline = time.monotonic() + 90

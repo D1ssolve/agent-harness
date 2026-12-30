@@ -2,7 +2,7 @@
 
 [Documentation](../README.md) · [Registered jobs](../guides/jobs.md) · [Hermes and OmO](hermes.md)
 
-Choose an executor when Axios should dispatch the task itself. To validate another tool’s completed commit, skip all provider setup and use [verify](../project/VERIFICATION.md).
+Choose an executor when CommitVerdict should dispatch the task itself. To validate another tool’s completed commit, skip all provider setup and use [verify](../project/VERIFICATION.md).
 
 ## Configure a direct job
 
@@ -35,19 +35,19 @@ The operator creates `CONTROL/jobs/logic.json` on private storage. Replace all e
 }
 ```
 
-The binary must be an absolute executable path. Use an owner-only dedicated directory for `home`, outside the repository, with no symlink. Keep keys out of the job and command line. Match `executor.task` to the goal exactly. Run `axios run logic --control CONTROL --request-id ticket-123` after provisioning.
+The binary must be an absolute executable path. Use an owner-only dedicated directory for `home`, outside the repository, with no symlink. Keep keys out of the job and command line. Match `executor.task` to the goal exactly. Run `commitverdict run logic --control CONTROL --request-id ticket-123` after provisioning.
 
 Direct adapters require one noninteractive attempt. They cannot be combined with raw `routes`, OmO workflow settings, a bound worktree or controller isolation other than `none`. Native tool permissions do not confine all host reads. Use only approved inputs on a suitably restricted host. For Critical admission, verify the resulting SHA separately under an isolated [external policy](ci.md).
 
 ## Adapter differences
 
-| Kind | Axios requests | Evidence and limitations |
+| Kind | CommitVerdict requests | Evidence and limitations |
 | --- | --- | --- |
 | `codex-cli` | Ephemeral JSONL execution, dedicated `CODEX_HOME` and workspace-write mode | Provision the dedicated home and credentials before running the job. |
 | `claude-cli` | Bare print mode, an explicit model, no persisted session and limited tools | Requires a private `api-key` file in the dedicated home. Covered by CLI fixtures. |
 | `opencode-cli` | Standalone V2 run with a generated configuration, dedicated data home and restricted edits | Archived sessions remain in the data home. |
 
-Axios validates terminal events and the candidate diff independently. A zero exit from an adapter cannot approve its own change. Reported token counts may be partial. The requested model field does not independently attest the actual route.
+CommitVerdict validates terminal events and the candidate diff independently. A zero exit from an adapter cannot approve its own change. Reported token counts may be partial. The requested model field does not independently attest the actual route.
 
 ## Local oMLX through OpenCode
 
@@ -69,4 +69,4 @@ Replace the entire `executor` object with the following and use your configured 
 
 The local adapter requires literal IPv4 loopback, HTTP, an explicit port and the exact `/v1` path. The model must use the `omlx/` prefix. Use positive integer limits with `output_tokens < context_tokens <= 1048576`. Provision the dedicated `api-key` file with mode `0600` and directory mode `0700`. This configures the route. Enforce network restrictions independently.
 
-[Profile validation](../../axios/executors/profiles.py) · [Evaluation guide](../guides/evaluation.md)
+[Profile validation](../../commitverdict/executors/profiles.py) · [Evaluation guide](../guides/evaluation.md)

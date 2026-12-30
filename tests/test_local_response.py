@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from axios.controller import local_response as lr, worker
+from commitverdict.controller import local_response as lr, worker
 
 
 class LocalResponseTests(unittest.TestCase):
@@ -46,7 +46,7 @@ class LocalResponseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
             Path("a.txt").write_text("before old after")
             Path("metrics").touch()
-            with patch.dict(os.environ, AXIOS_ROLE="executor", AXIOS_METRICS_FILE="metrics"), \
+            with patch.dict(os.environ, COMMITVERDICT_ROLE="executor", COMMITVERDICT_METRICS_FILE="metrics"), \
                     patch.object(lr.http.client, "HTTPConnection", return_value=conn) as rpc:
                 self.assertEqual(worker.perform(self.config), 0)
             self.assertEqual(Path("a.txt").read_text(), "before new after")
@@ -79,7 +79,7 @@ class LocalResponseTests(unittest.TestCase):
         large.getresponse.return_value.read.return_value = b" " * (lr.MAX_BODY + 1)
         cases.append((large, lr.PROTOCOL))
         with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory), \
-                patch.dict(os.environ, AXIOS_ROLE="executor", AXIOS_METRICS_FILE="metrics"):
+                patch.dict(os.environ, COMMITVERDICT_ROLE="executor", COMMITVERDICT_METRICS_FILE="metrics"):
             Path("route.json").write_text(json.dumps(self.config))
             for conn, code in cases:
                 with self.subTest(code=code), patch.object(lr.http.client, "HTTPConnection", return_value=conn):

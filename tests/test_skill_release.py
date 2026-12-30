@@ -10,8 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from axios import skill_release, skill_trial, skill_versions
-from axios.skill_release import ReleaseError
+from commitverdict import skill_release, skill_trial, skill_versions
+from commitverdict.skill_release import ReleaseError
 
 SLUG = "demo"
 BASE = b"# demo\nbase instructions\n"

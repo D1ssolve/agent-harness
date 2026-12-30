@@ -1,7 +1,7 @@
 [project]
-name = "axios-engineering"
-version = "1.0.0"
-description = "Axios — invariant-driven verification of code changes"
+name = "commitverdict"
+version = "1.0.1"
+description = "CommitVerdict — invariant-driven verification of code changes"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE"]
@@ -14,12 +14,18 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
 ]
 
+[project.urls]
+Homepage = "https://github.com/D1ssolve/commitverdict"
+Documentation = "https://github.com/D1ssolve/commitverdict/tree/main/docs"
+Issues = "https://github.com/D1ssolve/commitverdict/issues"
+Changelog = "https://github.com/D1ssolve/commitverdict/blob/main/CHANGELOG.md"
+
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["axios", "axios.*"]
+include = ["commitverdict", "commitverdict.*"]
 
 [project.scripts]
-axios = "axios.cli:main"
+commitverdict = "commitverdict.cli:main"

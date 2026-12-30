@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from axios import cli, server, verification
-from axios.controller import loop
+from commitverdict import cli, server, verification
+from commitverdict.controller import loop
 
 
 def command(name, code):
@@ -153,7 +153,7 @@ class VerificationTests(unittest.TestCase):
     def test_managed_repair_rechecks_everything(self):
         edit = command("edit", """import os,json
 from pathlib import Path
-examples = json.loads(os.getenv('AXIOS_COUNTEREXAMPLES','[]'))
+examples = json.loads(os.getenv('COMMITVERDICT_COUNTEREXAMPLES','[]'))
 Path('answer').write_text(examples[0]['example']['expected'] if examples else 'wrong')
 """)
         self.git("checkout", "-q", self.base)
@@ -206,13 +206,13 @@ Path('answer').write_text(examples[0]['example']['expected'] if examples else 'w
         self.assertNotIn("argv", json.dumps(graph))
 
     def test_semantic_mutations(self):
-        from axios.evaluation import interlocks
+        from commitverdict.evaluation import interlocks
         result = interlocks.run()
         self.assertTrue(result["passed"])
         self.assertEqual(len(result["controls"]), 5)
 
     def test_bounded_synthesis_replays_inherited_cases(self):
-        from axios.synthesis import refine
+        from commitverdict.synthesis import refine
         def accepts(k, n):
             return (n + k) // 4 == (n + 3) // 4
         def refute(k):
@@ -234,11 +234,11 @@ Path('answer').write_text(examples[0]['example']['expected'] if examples else 'w
         self.assertEqual(self.verify(self.commit("1", "offset.txt"))[0], 1)
         self.assertEqual(self.verify(self.commit("3", "offset.txt"))[0], 0)
 
-    def test_axios_package_entry(self):
-        import axios
+    def test_commitverdict_package_entry(self):
+        import commitverdict
         root = Path(__file__).resolve().parents[1]
-        version = subprocess.check_output([sys.executable, "-m", "axios", "--version"], cwd=root, text=True)
-        self.assertEqual(version.strip(), axios.__version__)
+        version = subprocess.check_output([sys.executable, "-m", "commitverdict", "--version"], cwd=root, text=True)
+        self.assertEqual(version.strip(), commitverdict.__version__)
 
     def audit(self, sha=None, patch=None):
         args = ["audit", "--profile", str(self.profile), "--receipt", str(self.output / "receipt.json"),
@@ -291,7 +291,7 @@ Path('answer').write_text(examples[0]['example']['expected'] if examples else 'w
         self.assertEqual(r["trials"][-1]["audit"], "consistent")
 
     def test_synthesis_never_pulls_a_candidate_past_budget(self):
-        from axios.synthesis import refine
+        from commitverdict.synthesis import refine
         def stream():
             yield 0
             raise AssertionError("extra generation")

@@ -1,4 +1,4 @@
-# Работа с Axios
+# Работа с CommitVerdict
 
 Начните с [карты документации](docs/README.md) и [правил разработки](CONTRIBUTING.md). Для готового коммита или патча используйте [внешнюю проверку](docs/project/VERIFICATION.md).
 
